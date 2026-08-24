@@ -190,6 +190,7 @@ actor NeovimProcess {
     private var unpacker: MessagePackUnpacker
     private var streamedRedrawGrid: Grid?
     private var activeReverseRequests = 0
+    private var completionModel = NvimMateCompletionModel()
 
     private let standardErrorHandler: StandardErrorCapture.Handler
     private let inbound: AsyncStream<Inbound>
@@ -228,6 +229,13 @@ actor NeovimProcess {
     /// them to AppKit's application-wide recent-document store.
     nonisolated let recentFilePaths: AsyncStream<String>
     private let recentFilePathsContinuation: AsyncStream<String>.Continuation
+
+    /// Blink's latest complete ranked-list state. The adapter is optional; an
+    /// absent or incompatible Blink installation simply leaves this stream
+    /// quiet. Finishes on disconnect.
+    nonisolated let completionStates: AsyncStream<NvimMateCompletionState>
+    private let completionStatesContinuation:
+        AsyncStream<NvimMateCompletionState>.Continuation
 
     init(
         limits: RPCResourceLimits = .production,
@@ -269,6 +277,12 @@ actor NeovimProcess {
         let recentFilesPair = AsyncStream.makeStream(of: String.self)
         recentFilePaths = recentFilesPair.stream
         recentFilePathsContinuation = recentFilesPair.continuation
+
+        let completionPair = AsyncStream.makeStream(
+            of: NvimMateCompletionState.self,
+            bufferingPolicy: .bufferingNewest(1))
+        completionStates = completionPair.stream
+        completionStatesContinuation = completionPair.continuation
     }
 
     // MARK: Connecting
@@ -786,6 +800,14 @@ actor NeovimProcess {
         guard let method = message[1].stringValue,
               let arguments = message[2].arrayValue else { return }
 
+        if method == "nvimmate_completion",
+           let event = NvimMateCompletionEvent(
+            arguments: arguments, limits: limits),
+           let state = completionModel.apply(event) {
+            completionStatesContinuation.yield(state)
+            return
+        }
+
         // An attached UI absorbs the notification channels it supports.
         if let ui {
             switch method {
@@ -912,11 +934,15 @@ actor NeovimProcess {
             continuation.resume(throwing: RPCError.transport(error))
         }
 
+        if let state = completionModel.invalidate() {
+            completionStatesContinuation.yield(state)
+        }
         gridsContinuation.finish()
         bellsContinuation.finish()
         documentStatesContinuation.finish()
         progressUpdatesContinuation.finish()
         recentFilePathsContinuation.finish()
+        completionStatesContinuation.finish()
         inboundContinuation.finish()
         io = nil
     }
@@ -1063,6 +1089,17 @@ extension NeovimProcess {
                   !response.isError else {
                 return attachFailure(outcome, operation)
             }
+        }
+
+        // NvimMate's Blink bridge is opportunistic: completion must continue
+        // through Blink's own menu if Blink is absent or its internal v1 seam
+        // changes. Do not turn an adapter failure into a failed UI attachment.
+        let completionOutcome = await requestWaiting(
+            "nvim_exec_lua",
+            [.string(NvimMateCompletionAdapter.setupLua), .array([])],
+            until: deadline)
+        if case .response(let response) = completionOutcome, response.isError {
+            Log.rpc.error("NvimMate completion setup was rejected by Neovim")
         }
 
         var result = validation

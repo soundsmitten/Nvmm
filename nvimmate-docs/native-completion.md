@@ -153,6 +153,20 @@ The next implementation steps are:
 4. Add parser, resource-limit, generation, and stale-event coverage.
 5. Observe the stream from the window without changing Blink rendering.
 
+## Transport Checkpoint
+
+The first transport checkpoint now implements those five steps. A
+self-contained `NvimMateCompletionAdapter` attaches to the confirmed Blink v1
+list emitters, coalesces rapid updates onto Neovim's scheduled queue, bounds the
+payload, and broadcasts show, selection, and hide events. It deliberately does
+not disable Blink's menu.
+
+`NeovimProcess` defensively decodes those events into a generation-checked,
+newest-only stream of complete completion state. `WindowController` observes
+that stream and invalidates it during a handoff, but does not present a native
+surface yet. Parser and reducer coverage has been added; runtime validation
+against the pinned Blink installation remains outstanding.
+
 If a Blink patch later proves unavoidable, it must remain confined to the
 window/render boundary. Forking the source or fuzzy pipeline remains out of
 scope.

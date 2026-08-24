@@ -139,6 +139,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private var progressTask: Task<Void, Never>?
     private var recentFileTask: Task<Void, Never>?
     private var bellTask: Task<Void, Never>?
+    private var completionTask: Task<Void, Never>?
     private var settingsTask: Task<Void, Never>?
     private var frameSaveTask: Task<Void, Never>?
 
@@ -151,6 +152,10 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
     /// True only when Nvmm can guarantee Neovim shares its filesystem.
     private var documentPathsAreLocal = true
+
+    // Transport-only checkpoint: the native menu will consume this state in
+    // the next vertical slice. Blink's own menu remains the visible fallback.
+    private var nativeCompletionState = NvimMateCompletionState.hidden
 
     // The ordered channel from main-actor input handlers to the process actor.
     private let commands: AsyncStream<NvimCommand>
@@ -849,6 +854,12 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             }
         }
 
+        completionTask = Task { [weak self] in
+            for await state in process.completionStates {
+                self?.nativeCompletionState = state
+            }
+        }
+
         bellTask = Task { [weak self] in
             for await bell in process.bells {
                 switch bell {
@@ -1008,6 +1019,8 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         // in. The per-process stream tasks are rebuilt by `startNeovim`.
         documentStateTask?.cancel()
         recentFileTask?.cancel()
+        completionTask?.cancel()
+        nativeCompletionState = .hidden
         // The new session has no tasks of its own yet, so nothing carries over.
         progressTask?.cancel()
         progressHoldTask?.cancel()
@@ -1682,6 +1695,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         progressTask?.cancel()
         recentFileTask?.cancel()
         bellTask?.cancel()
+        completionTask?.cancel()
         progressHoldTask?.cancel()
         settingsTask?.cancel()
         frameSaveTask?.cancel()
