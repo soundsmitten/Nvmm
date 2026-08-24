@@ -21,14 +21,17 @@ nonisolated struct NvimMateCompletionState: Sendable, Equatable {
     var generation: UInt64
     var items: [NvimMateCompletionItem]
     var selectedIndex: Int?
+    var anchorOffset: Int?
     var isVisible: Bool
 
     static let hidden = NvimMateCompletionState(
-        generation: 0, items: [], selectedIndex: nil, isVisible: false)
+        generation: 0, items: [], selectedIndex: nil, anchorOffset: nil,
+        isVisible: false)
 }
 
 nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
-    case show(generation: UInt64, items: [NvimMateCompletionItem], selectedIndex: Int?)
+    case show(generation: UInt64, items: [NvimMateCompletionItem],
+              selectedIndex: Int?, anchorOffset: Int?)
     case select(generation: UInt64, selectedIndex: Int?)
     case hide(generation: UInt64)
 
@@ -56,9 +59,16 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
 
             let selection = Self.selection(
                 arguments[0].mapValue(for: "selected"))
-            guard selection.isValid else { return nil }
+            let anchorValue = arguments[0].mapValue(for: "anchor_offset")
+            let anchor: (isValid: Bool, index: Int?) =
+                anchorValue.map(Self.selection) ?? (true, nil)
+            guard selection.isValid, anchor.isValid,
+                  anchor.index.map({
+                    $0 <= limits.maximumCompletionTextBytes
+                  }) ?? true else { return nil }
             self = .show(generation: generation, items: items,
-                         selectedIndex: selection.index)
+                         selectedIndex: selection.index,
+                         anchorOffset: anchor.index)
         case "select":
             let selection = Self.selection(
                 arguments[0].mapValue(for: "selected"))
@@ -129,13 +139,15 @@ nonisolated struct NvimMateCompletionModel: Sendable {
     mutating func apply(_ event: NvimMateCompletionEvent) ->
         NvimMateCompletionState? {
         switch event {
-        case .show(let generation, let items, let selectedIndex):
+        case .show(let generation, let items, let selectedIndex,
+                   let anchorOffset):
             guard generation > state.generation else { return nil }
             let selection = selectedIndex.flatMap { items.indices.contains($0) ? $0 : nil }
             state = NvimMateCompletionState(
                 generation: generation,
                 items: items,
                 selectedIndex: selection,
+                anchorOffset: anchorOffset,
                 isVisible: !items.isEmpty)
         case .select(let generation, let selectedIndex):
             guard generation == state.generation, state.isVisible else { return nil }
@@ -148,7 +160,8 @@ nonisolated struct NvimMateCompletionModel: Sendable {
             guard generation > state.generation else { return nil }
             state = NvimMateCompletionState(
                 generation: generation,
-                items: [], selectedIndex: nil, isVisible: false)
+                items: [], selectedIndex: nil, anchorOffset: nil,
+                isVisible: false)
         }
         return state
     }
@@ -157,6 +170,7 @@ nonisolated struct NvimMateCompletionModel: Sendable {
         guard state.isVisible else { return nil }
         state.items = []
         state.selectedIndex = nil
+        state.anchorOffset = nil
         state.isVisible = false
         return state
     }
@@ -239,10 +253,25 @@ nonisolated enum NvimMateCompletionAdapter {
           vim.schedule(flush)
         end
 
-        local function show(items, selected)
+        local function anchor_offset(context)
+          if type(context) ~= 'table' or type(context.bounds) ~= 'table'
+            or type(context.line) ~= 'string'
+            or type(context.cursor) ~= 'table'
+            or type(context.cursor[2]) ~= 'number'
+            or type(context.bounds.start_col) ~= 'number'
+            or context.bounds.start_col < 1 then
+            return -1
+          end
+          local prefix = context.line:sub(
+            context.bounds.start_col, context.cursor[2])
+          return math.min(vim.fn.strdisplaywidth(prefix), max_text_bytes)
+        end
+
+        local function show(items, selected, context)
           bridge.generation = bridge.generation + 1
           queue({ type = 'show', generation = bridge.generation,
-                  items = items, selected = selected })
+                  items = items, selected = selected,
+                  anchor_offset = anchor_offset(context) })
         end
 
         local function attach()
@@ -266,7 +295,7 @@ nonisolated enum NvimMateCompletionAdapter {
           bridge.attached = true
           bridge.list = list
           list.show_emitter:on(function(event)
-            show(event.items, list.selected_item_idx)
+            show(event.items, list.selected_item_idx, event.context)
           end)
           list.select_emitter:on(function(event)
             local selected = type(event.idx) == 'number' and event.idx - 1 or -1
@@ -287,7 +316,7 @@ nonisolated enum NvimMateCompletionAdapter {
           end)
           if type(list.items) == 'table' and #list.items > 0
             and list.context ~= nil then
-            show(list.items, list.selected_item_idx)
+            show(list.items, list.selected_item_idx, list.context)
           end
           return true
         end
@@ -305,7 +334,8 @@ nonisolated enum NvimMateCompletionAdapter {
         elseif was_attached and bridge.list
           and type(bridge.list.items) == 'table'
           and #bridge.list.items > 0 and bridge.list.context ~= nil then
-          show(bridge.list.items, bridge.list.selected_item_idx)
+          show(bridge.list.items, bridge.list.selected_item_idx,
+               bridge.list.context)
         end
         """#
 }

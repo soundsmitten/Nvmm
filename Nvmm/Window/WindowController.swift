@@ -154,9 +154,10 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// True only when Nvmm can guarantee Neovim shares its filesystem.
     private var documentPathsAreLocal = true
 
-    // Transport-only checkpoint: the native menu will consume this state in
-    // the next vertical slice. Blink's own menu remains the visible fallback.
+    // Blink remains authoritative for ranking and selection. The anchor is
+    // captured per generation so selection previews cannot move the menu.
     private var nativeCompletionState = NvimMateCompletionState.hidden
+    private var nativeCompletionAnchorRect: NSRect?
 
     // The ordered channel from main-actor input handlers to the process actor.
     private let commands: AsyncStream<NvimCommand>
@@ -480,6 +481,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             descriptor: descriptor, size: defaultFontSize,
             scaleFactor: screen.backingScaleFactor)
         gridView.setFont(font)
+        updateNativeCompletionTypography()
 
         installGridView(in: window)
         window.animationBehavior = .none
@@ -1024,6 +1026,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         recentFileTask?.cancel()
         completionTask?.cancel()
         nativeCompletionState = .hidden
+        nativeCompletionAnchorRect = nil
         completionMenu.apply(.hidden, maximumVisibleRows: 1)
         // The new session has no tasks of its own yet, so nothing carries over.
         progressTask?.cancel()
@@ -1399,8 +1402,15 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// Mirrors Blink's latest ranked list into the plain native checkpoint.
     /// Blink remains authoritative and its own menu is still enabled.
     private func applyNativeCompletion(_ state: NvimMateCompletionState) {
+        let beginsGeneration = state.isVisible
+            && state.generation != nativeCompletionState.generation
+        if beginsGeneration {
+            nativeCompletionAnchorRect = gridView.insertionRect(
+                offset: state.anchorOffset)
+        }
         nativeCompletionState = state
         guard state.isVisible, !state.items.isEmpty else {
+            nativeCompletionAnchorRect = nil
             completionMenu.apply(state, maximumVisibleRows: 1)
             return
         }
@@ -1412,7 +1422,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
               !nativeCompletionState.items.isEmpty,
               window?.isKeyWindow == true,
               let contentView = window?.contentView,
-              let insertionRect = gridView.insertionRect else {
+              let insertionRect = nativeCompletionAnchorRect else {
             completionMenu.isHidden = true
             return
         }
@@ -1421,7 +1431,8 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         let container = contentView.convert(gridView.bounds, from: gridView)
         guard let layout = NvimMateCompletionMenuPlacement.layout(
             caret: caret, within: container,
-            itemCount: nativeCompletionState.items.count),
+            itemCount: nativeCompletionState.items.count,
+            metrics: completionMenu.metrics),
               layout.frame.width > 0, layout.frame.height > 0 else {
             completionMenu.isHidden = true
             return
@@ -1599,6 +1610,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// from the new cell size.
     private func setFont(_ font: FontFamily) {
         gridView.setFont(font, lineSpace: currentLinespace)
+        updateNativeCompletionTypography()
         layoutNativeCompletion()
         let cell = gridView.cellSize
         window?.resizeIncrements = cell
@@ -1606,6 +1618,11 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         gridMinHeightConstraint?.constant = cell.height * CGFloat(minGridRows)
         resizeWindow(in: window?.screen)
         saveFrame()
+    }
+
+    private func updateNativeCompletionTypography() {
+        guard let font = currentPanelFont() else { return }
+        completionMenu.setEditorFont(font, cellSize: gridView.cellSize)
     }
 
     /// Returns the zoom result, or nil when it crosses the inclusive 6–72

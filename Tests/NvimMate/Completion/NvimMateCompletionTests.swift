@@ -33,6 +33,7 @@ final class NvimMateCompletionTests: XCTestCase {
             ("type", .string("show")),
             ("generation", .int(7)),
             ("selected", .int(0)),
+            ("anchor_offset", .int(3)),
             ("items", .array([item()]))))
 
         XCTAssertEqual(parsed, .show(
@@ -45,7 +46,8 @@ final class NvimMateCompletionTests: XCTestCase {
                 sourceID: "lsp",
                 sourceName: "LSP",
                 isDeprecated: false)],
-            selectedIndex: 0))
+            selectedIndex: 0,
+            anchorOffset: 3))
     }
 
     func testRejectsOversizedListAndText() {
@@ -88,10 +90,11 @@ final class NvimMateCompletionTests: XCTestCase {
         var model = NvimMateCompletionModel()
 
         XCTAssertEqual(model.apply(.show(
-            generation: 1, items: [completion], selectedIndex: 4)),
+            generation: 1, items: [completion], selectedIndex: 4,
+            anchorOffset: 6)),
             NvimMateCompletionState(
                 generation: 1, items: [completion], selectedIndex: nil,
-                isVisible: true))
+                anchorOffset: 6, isVisible: true))
         XCTAssertEqual(model.apply(.select(
             generation: 1, selectedIndex: 0))?.selectedIndex, 0)
         XCTAssertNil(model.apply(.select(
@@ -99,20 +102,23 @@ final class NvimMateCompletionTests: XCTestCase {
         XCTAssertNil(model.apply(.select(
             generation: 1, selectedIndex: 2)))
         XCTAssertNil(model.apply(.show(
-            generation: 1, items: [], selectedIndex: nil)))
+            generation: 1, items: [], selectedIndex: nil,
+            anchorOffset: nil)))
 
         XCTAssertEqual(model.invalidate(), NvimMateCompletionState(
-            generation: 1, items: [], selectedIndex: nil, isVisible: false))
+            generation: 1, items: [], selectedIndex: nil, anchorOffset: nil,
+            isVisible: false))
         XCTAssertNil(model.invalidate())
 
         XCTAssertEqual(model.apply(.show(
-            generation: 2, items: [completion], selectedIndex: nil))?.isVisible,
+            generation: 2, items: [completion], selectedIndex: nil,
+            anchorOffset: 2))?.isVisible,
             true)
 
         XCTAssertEqual(model.apply(.hide(generation: 3)),
                        NvimMateCompletionState(
                         generation: 3, items: [], selectedIndex: nil,
-                        isVisible: false))
+                        anchorOffset: nil, isVisible: false))
         XCTAssertNil(model.apply(.select(
             generation: 3, selectedIndex: nil)))
         XCTAssertNil(model.apply(.hide(generation: 3)))
@@ -121,9 +127,10 @@ final class NvimMateCompletionTests: XCTestCase {
     func testEmptyShowAdvancesGenerationButStaysHidden() {
         var model = NvimMateCompletionModel()
         XCTAssertEqual(model.apply(.show(
-            generation: 3, items: [], selectedIndex: nil)),
+            generation: 3, items: [], selectedIndex: nil,
+            anchorOffset: nil)),
             NvimMateCompletionState(
                 generation: 3, items: [], selectedIndex: nil,
-                isVisible: false))
+                anchorOffset: nil, isVisible: false))
     }
 }

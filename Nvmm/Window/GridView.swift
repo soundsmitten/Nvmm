@@ -410,11 +410,18 @@ final class GridView: NSView, CALayerDelegate, NSTextInputClient,
 
     /// The current cursor cell in this flipped view's coordinate space.
     /// Native editor surfaces use it as their insertion-point anchor.
-    var insertionRect: NSRect? {
+    var insertionRect: NSRect? { insertionRect(offset: nil) }
+
+    /// The insertion row anchored to an optional completion replacement
+    /// offset. Invalid external offsets fall back to the authoritative cursor.
+    func insertionRect(offset anchorOffset: Int?) -> NSRect? {
         guard let grid, grid.width > 0, grid.height > 0 else { return nil }
         let cursor = grid.cursor
+        let column = anchorOffset.flatMap {
+            (0...cursor.column).contains($0) ? cursor.column - $0 : nil
+        } ?? cursor.column
         return NSRect(
-            x: CGFloat(cursor.column) * backingCellSize.width,
+            x: CGFloat(column) * backingCellSize.width,
             y: CGFloat(cursor.row) * backingCellSize.height,
             width: CGFloat(max(1, cursor.width)) * backingCellSize.width,
             height: backingCellSize.height)

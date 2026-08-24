@@ -57,4 +57,19 @@ final class NvimMateCompletionMenuTests: XCTestCase {
         XCTAssertNil(NvimMateCompletionMenuPlacement.layout(
             caret: .zero, within: .zero, itemCount: 1))
     }
+
+    func testAlignsLabelColumnWithCaretAnchorUsingIconGutter() {
+        let metrics = NvimMateCompletionMenuMetrics(
+            rowHeight: 40, preferredWidth: 500, horizontalPadding: 12,
+            iconGutterWidth: 28)
+        let layout = NvimMateCompletionMenuPlacement.layout(
+            caret: CGRect(x: 140, y: 300, width: 10, height: 36),
+            within: CGRect(x: 0, y: 0, width: 800, height: 600),
+            itemCount: 3, metrics: metrics)
+
+        XCTAssertEqual(layout?.frame.minX, 100)
+        XCTAssertEqual(layout?.frame.height, 128)
+        XCTAssertEqual(layout.map { $0.frame.minX + metrics.leadingOffset },
+                       140)
+    }
 }
