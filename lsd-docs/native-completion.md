@@ -1,0 +1,153 @@
+# Native Completion
+
+## Decision
+
+LSDVim will explore a native macOS completion surface. Blink remains responsible
+for completion behavior; LSDVim owns the presentation.
+
+The first implementation must not fork Blink's source, trigger, fuzzy-matching,
+resolution, or insertion layers. Blink already combines asynchronous providers,
+filters and ranks their results, resolves documentation, and applies accepted
+items. Reimplementing those behaviors in Swift would make LSDVim a second
+completion engine and create a permanent compatibility burden.
+
+Instead, a narrow Neovim-side adapter should connect Blink's ranked completion
+state to LSDVim at the render boundary. LSDVim should send selection,
+cancellation, and acceptance intents back through that adapter so Blink remains
+authoritative for completion state and buffer edits.
+
+References:
+
+- [Blink architecture](https://main.cmp.saghen.dev/development/architecture)
+- [Blink completion rendering](https://cmp.saghen.dev/configuration/completion)
+- [Blink sources](https://cmp.saghen.dev/configuration/sources)
+- [Neovim external popup-menu UI](https://neovim.io/doc/user/ui.html#ui-popupmenu)
+
+## Product Shape
+
+The native surface should eventually feel unmistakably like LSDVim: animated,
+spatial, and willing to use richer previews than a terminal grid can provide.
+That visual direction must sit on top of predictable editing behavior.
+
+The automatic experience remains inside LSDVim. Opening documentation in an
+external application such as Dash is explicitly deferred.
+
+## Ownership Boundary
+
+### Blink owns
+
+- Trigger detection and completion context.
+- Source configuration and asynchronous provider lifecycles.
+- Filtering, ranking, frecency, and proximity scoring.
+- The selected completion item and documentation resolution.
+- Acceptance, text edits, snippets, commands, and cancellation semantics.
+
+### The Neovim adapter owns
+
+- Detecting whether a supported Blink version is available.
+- Observing the ranked, visible completion state at the render boundary.
+- Normalizing only the fields required by the native surface.
+- Publishing bounded snapshots with a monotonically increasing generation.
+- Translating native selection and acceptance intents into Blink operations.
+- Disabling itself cleanly when Blink is absent or incompatible.
+
+### LSDVim owns
+
+- Defensive decoding and resource limits for all adapter messages.
+- Positioning the completion surface relative to the editor grid.
+- AppKit view lifecycle, layout, animation, scrolling, and accessibility.
+- Native presentation of labels, kinds, sources, and documentation previews.
+- Returning user intent through the window's existing ordered command stream.
+- Falling back without disrupting ordinary Neovim editing.
+
+## Current Checkout
+
+Nvmm already models `ext_popupmenu` as an attach capability, but the window
+currently requests only `ext_linegrid`, and `UIController` does not apply the
+popup-menu redraw events. That standard protocol remains useful for built-in
+Neovim completion and other compatible plugins.
+
+Blink documents its own final windows/rendering stage, so `ext_popupmenu` alone
+must not be assumed to expose Blink's ranked list. The discovery work below must
+confirm the supported integration seam before production types or protocol
+messages are added.
+
+## First Vertical Slice
+
+The first shippable slice is intentionally plain:
+
+1. Detect a supported Blink installation without affecting startup when it is
+   absent.
+2. Receive one bounded, generation-stamped list of already-ranked items.
+3. Show a native AppKit menu anchored to the insertion point.
+4. Update the selection as Blink's authoritative selection changes.
+5. Send select, accept, cancel, and hide intents through the existing ordered
+   command path.
+6. Close the surface on completion end, mode change, disconnect, or window
+   teardown.
+
+This slice is complete only when ordinary typing, selection, acceptance, and
+cancellation behave correctly. Rich documentation and animation come afterward.
+
+## Discovery Before Implementation
+
+1. Record the Blink version used by the development configuration. Blink's main
+   branch is not an implicit compatibility target.
+2. Trace Blink's trigger-to-render pipeline in that version and identify the
+   narrowest point containing ranked items, selection, source identity, and
+   documentation state.
+3. Determine whether a public hook can supply that state. If not, compare a
+   small companion adapter with a minimal patch limited to Blink's window layer.
+4. Prove the data flow in Lua and RPC before creating the AppKit surface.
+5. Specify message shapes and bounds from observed data, including maximum item
+   count and string sizes, before accepting them in Swift.
+
+If a Blink patch is unavoidable, it must remain confined to the render boundary.
+Forking the source or fuzzy pipeline is out of scope.
+
+## State and Ordering
+
+Completion lists are replaceable snapshots: when the UI falls behind, only the
+newest complete generation matters. Acceptance and cancellation are discrete
+user actions and must not be dropped.
+
+Every native action carries the generation it was made against. The adapter
+must reject stale actions rather than accepting a different item after an
+asynchronous list update. Actions must flow through `WindowController`'s single
+ordered command stream so completion input cannot reorder around keys, mouse
+events, focus changes, or resize commands.
+
+## Safety and Failure Behavior
+
+- Treat adapter payloads as untrusted MessagePack data.
+- Bound item counts, nesting, and every displayed string before allocation.
+- Never trust an item index without matching its generation and current bounds.
+- Keep Neovim and Blink authoritative; native views do not edit buffers.
+- Failure to load the adapter must leave normal Neovim operation available.
+- Disconnect and handoff must invalidate the visible completion generation.
+- Borrowed Neovim servers retain their existing detach-versus-quit behavior.
+
+## Verification Plan
+
+Static and unit-level coverage should include:
+
+- Valid and malformed completion snapshot parsing.
+- Resource-limit enforcement.
+- Generation rollover and stale-action rejection.
+- Selection bounds and empty-list behavior.
+- Placement geometry near every window edge.
+- Disconnect, mode-change, and teardown cleanup.
+
+Runtime verification will still be required with the actual pinned Blink
+version. It should exercise rapid typing while asynchronous sources update,
+keyboard selection, acceptance of LSP edits and snippets, cancellation, window
+resize, and a borrowed Neovim connection. Static inspection or parser tests do
+not establish that integration.
+
+## Deferred
+
+- Psychotic visual treatments and animated documentation previews.
+- Dash or other external documentation applications.
+- A generic third-party completion-provider SDK.
+- Replacing Blink's sources, fuzzy matcher, or insertion behavior.
+- Picks integration and status-bar work.
