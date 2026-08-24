@@ -2,17 +2,17 @@
 
 ## Decision
 
-LSDVim will explore a native macOS completion surface. Blink remains responsible
-for completion behavior; LSDVim owns the presentation.
+NvimMate will explore a native macOS completion surface. Blink remains
+responsible for completion behavior; NvimMate owns the presentation.
 
 The first implementation must not fork Blink's source, trigger, fuzzy-matching,
 resolution, or insertion layers. Blink already combines asynchronous providers,
 filters and ranks their results, resolves documentation, and applies accepted
-items. Reimplementing those behaviors in Swift would make LSDVim a second
+items. Reimplementing those behaviors in Swift would make NvimMate a second
 completion engine and create a permanent compatibility burden.
 
 Instead, a narrow Neovim-side adapter should connect Blink's ranked completion
-state to LSDVim at the render boundary. LSDVim should send selection,
+state to NvimMate at the render boundary. NvimMate should send selection,
 cancellation, and acceptance intents back through that adapter so Blink remains
 authoritative for completion state and buffer edits.
 
@@ -25,11 +25,11 @@ References:
 
 ## Product Shape
 
-The native surface should eventually feel unmistakably like LSDVim: animated,
+The native surface should eventually feel unmistakably like NvimMate: animated,
 spatial, and willing to use richer previews than a terminal grid can provide.
 That visual direction must sit on top of predictable editing behavior.
 
-The automatic experience remains inside LSDVim. Opening documentation in an
+The automatic experience remains inside NvimMate. Opening documentation in an
 external application such as Dash is explicitly deferred.
 
 ## Ownership Boundary
@@ -51,7 +51,7 @@ external application such as Dash is explicitly deferred.
 - Translating native selection and acceptance intents into Blink operations.
 - Disabling itself cleanly when Blink is absent or incompatible.
 
-### LSDVim owns
+### NvimMate owns
 
 - Defensive decoding and resource limits for all adapter messages.
 - Positioning the completion surface relative to the editor grid.

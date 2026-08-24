@@ -15,12 +15,13 @@ Before editing:
 - Do not commit, push, change remotes, or modify signing identities unless the
   user explicitly asks.
 
-## LSDVim Work
+## NvimMate Work
 
-- Read [`lsd-docs/README.md`](lsd-docs/README.md) before making LSDVim-specific
-  product or UI changes.
-- Keep fork-specific plans and decisions under `lsd-docs/`. Do not add them to
-  the upstream Nvmm README or present them as existing upstream behavior.
+- Read [`nvimmate-docs/README.md`](nvimmate-docs/README.md) before making
+  NvimMate-specific product or UI changes.
+- Keep fork-specific plans and decisions under `nvimmate-docs/`. Do not add
+  them to the upstream Nvmm README or present them as existing upstream
+  behavior.
 - Preserve the boundary between reusable Neovim UI support and optional
   plugin-specific integrations. A native surface may integrate deeply with a
   plugin without moving that plugin's engine into the macOS app.
