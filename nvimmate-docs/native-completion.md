@@ -163,9 +163,16 @@ not disable Blink's menu.
 
 `NeovimProcess` defensively decodes those events into a generation-checked,
 newest-only stream of complete completion state. `WindowController` observes
-that stream and invalidates it during a handoff, but does not present a native
-surface yet. Parser and reducer coverage has been added; runtime validation
-against the pinned Blink installation remains outstanding.
+that stream, invalidates it during a handoff, and now presents a plain native
+AppKit mirror anchored to the current grid cursor. The mirror draws at most ten
+rows in one view, follows Blink's selection, avoids animation and input
+interception, and places itself above or below the caret according to available
+space. Blink's own menu remains enabled.
+
+Targeted parser, reducer, and placement tests pass through the real Xcode test
+target. Live validation against the pinned Blink installation remains
+outstanding, as do native selection, acceptance, cancellation, and suppression
+of Blink's menu.
 
 If a Blink patch later proves unavoidable, it must remain confined to the
 window/render boundary. Forking the source or fuzzy pipeline remains out of

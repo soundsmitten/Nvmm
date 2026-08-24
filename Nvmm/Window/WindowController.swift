@@ -119,6 +119,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private let scrollerController = ScrollerController()
     private var scroller: NSScroller { scrollerController.view }
     private let progressIndicator = ProgressIndicator(frame: .zero)
+    private let completionMenu = NvimMateCompletionMenuView(frame: .zero)
     private var renderManager: RenderContextManager!
     // The Neovim this window drives. Readable by the File menu actions, which
     // live in an extension; nil before `start()` and after the window closes.
@@ -531,6 +532,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         contentView.addSubview(scroller)
         contentView.addSubview(gridView)
         contentView.addSubview(progressIndicator)
+        contentView.addSubview(completionMenu)
 
         isScrollbarVisible = Settings.verticalScrollbar
         scroller.isHidden = !isScrollbarVisible
@@ -856,7 +858,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
         completionTask = Task { [weak self] in
             for await state in process.completionStates {
-                self?.nativeCompletionState = state
+                self?.applyNativeCompletion(state)
             }
         }
 
@@ -963,6 +965,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
                     linespace: grid.linespace)
                 self.applyBackground(grid.defaultBackground)
                 self.gridView.setGrid(grid)
+                self.layoutNativeCompletion()
                 self.scrollerController.update(
                     topline: grid.viewport.topline,
                     botline: grid.viewport.botline,
@@ -1021,6 +1024,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         recentFileTask?.cancel()
         completionTask?.cancel()
         nativeCompletionState = .hidden
+        completionMenu.apply(.hidden, maximumVisibleRows: 1)
         // The new session has no tasks of its own yet, so nothing carries over.
         progressTask?.cancel()
         progressHoldTask?.cancel()
@@ -1392,6 +1396,43 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         progressIndicator.setVisible(true)
     }
 
+    /// Mirrors Blink's latest ranked list into the plain native checkpoint.
+    /// Blink remains authoritative and its own menu is still enabled.
+    private func applyNativeCompletion(_ state: NvimMateCompletionState) {
+        nativeCompletionState = state
+        guard state.isVisible, !state.items.isEmpty else {
+            completionMenu.apply(state, maximumVisibleRows: 1)
+            return
+        }
+        layoutNativeCompletion()
+    }
+
+    private func layoutNativeCompletion() {
+        guard nativeCompletionState.isVisible,
+              !nativeCompletionState.items.isEmpty,
+              window?.isKeyWindow == true,
+              let contentView = window?.contentView,
+              let insertionRect = gridView.insertionRect else {
+            completionMenu.isHidden = true
+            return
+        }
+
+        let caret = contentView.convert(insertionRect, from: gridView)
+        let container = contentView.convert(gridView.bounds, from: gridView)
+        guard let layout = NvimMateCompletionMenuPlacement.layout(
+            caret: caret, within: container,
+            itemCount: nativeCompletionState.items.count),
+              layout.frame.width > 0, layout.frame.height > 0 else {
+            completionMenu.isHidden = true
+            return
+        }
+
+        completionMenu.frame = layout.frame
+        completionMenu.apply(
+            nativeCompletionState,
+            maximumVisibleRows: layout.visibleRows)
+    }
+
     /// Scrolls the window so `line` (one-based) is its top line, in response to
     /// the scrollbar being dragged or clicked.
     private func scrollToLine(_ line: Int) {
@@ -1558,6 +1599,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// from the new cell size.
     private func setFont(_ font: FontFamily) {
         gridView.setFont(font, lineSpace: currentLinespace)
+        layoutNativeCompletion()
         let cell = gridView.cellSize
         window?.resizeIncrements = cell
         gridMinWidthConstraint?.constant = cell.width * CGFloat(minGridColumns)
@@ -1602,6 +1644,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     // grid to the largest whole-cell grid that fits. `resizeIncrements` keeps the
     // drag advancing in whole cells so the grid stays in step with the drawable.
     func windowDidResize(_ notification: Notification) {
+        layoutNativeCompletion()
         // A scrollbar animation resizes the window around a grid that is being
         // held at its current size, so there is nothing to forward.
         guard isReady, !isTogglingScrollbar else { return }
@@ -1652,6 +1695,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         enqueue(.focus(true))
         window?.makeFirstResponder(gridView)
         gridView.setActive()
+        layoutNativeCompletion()
     }
 
     func windowDidBecomeMain(_ notification: Notification) {
@@ -1661,6 +1705,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     func windowDidResignKey(_ notification: Notification) {
         enqueue(.focus(false))
         gridView.setInactive()
+        completionMenu.isHidden = true
     }
 
     func windowDidMove(_ notification: Notification) {

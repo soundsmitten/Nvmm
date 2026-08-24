@@ -408,6 +408,18 @@ final class GridView: NSView, CALayerDelegate, NSTextInputClient,
     /// The size of a single-width cell in the view's coordinate space.
     var cellSize: NSSize { backingCellSize }
 
+    /// The current cursor cell in this flipped view's coordinate space.
+    /// Native editor surfaces use it as their insertion-point anchor.
+    var insertionRect: NSRect? {
+        guard let grid, grid.width > 0, grid.height > 0 else { return nil }
+        let cursor = grid.cursor
+        return NSRect(
+            x: CGFloat(cursor.column) * backingCellSize.width,
+            y: CGFloat(cursor.row) * backingCellSize.height,
+            width: CGFloat(max(1, cursor.width)) * backingCellSize.width,
+            height: backingCellSize.height)
+    }
+
     /// The frame size needed to fit the current grid.
     var desiredFrameSize: NSSize {
         guard let grid else { return .zero }
