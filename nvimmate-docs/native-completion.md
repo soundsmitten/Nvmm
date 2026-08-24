@@ -117,21 +117,45 @@ The first shippable slice is intentionally plain:
 This slice is complete only when ordinary typing, selection, acceptance, and
 cancellation behave correctly. Rich documentation and animation come afterward.
 
-## Discovery Before Implementation
+## Confirmed Integration Target
 
-1. Record the Blink version used by the development configuration. Blink's main
-   branch is not an implicit compatibility target.
-2. Trace Blink's trigger-to-render pipeline in that version and identify the
-   narrowest point containing ranked items, selection, source identity, and
-   documentation state.
-3. Determine whether a public hook can supply that state. If not, compare a
-   small companion adapter with a minimal patch limited to Blink's window layer.
-4. Prove the data flow in Lua and RPC before creating the AppKit surface.
-5. Specify message shapes and bounds from observed data, including maximum item
-   count and string sizes, before accepting them in Swift.
+Discovery on August 24, 2026 identified the development configuration as Blink
+v1.10.2 at commit `78336bc89ee5365633bcf754d93df01678b5c08f`. The configuration pins
+`1.*` and enables LSP, buffer, path, LazyDev, Copilot, and a custom Strudel
+provider. NvimMate must preserve that complete provider pipeline.
 
-If a Blink patch is unavoidable, it must remain confined to the render boundary.
-Forking the source or fuzzy pipeline is out of scope.
+Blink v1.10.2 provides the required state without a source-layer fork:
+
+- Its public API exposes the active context, ranked items, selected item and
+  index, selection commands, and forced acceptance.
+- Its completion-list module emits show, select, hide, and accept events after
+  fuzzy ranking and before or alongside window rendering.
+- A small adapter can subscribe to those list events and publish normalized,
+  bounded snapshots to NvimMate.
+
+The list emitters are an internal Blink v1 API. The adapter therefore targets
+the confirmed v1.10.2 shape, detects incompatibility, and fails closed without
+affecting completion.
+
+Suppressing Blink's own window is deliberately not part of the first transport
+slice. Several public keymap operations use Blink's window visibility as a
+behavioral gate. The first slice mirrors Blink state while its menu remains the
+fallback. Native replacement follows only after selection, acceptance,
+cancellation, documentation, and visibility semantics have an equivalent
+ordered path.
+
+The next implementation steps are:
+
+1. Install an idempotent Neovim-side adapter that attaches when Blink first
+   becomes active.
+2. Publish bounded show, select, and hide events with a monotonic generation.
+3. Decode those events into a newest-only complete state stream in Swift.
+4. Add parser, resource-limit, generation, and stale-event coverage.
+5. Observe the stream from the window without changing Blink rendering.
+
+If a Blink patch later proves unavoidable, it must remain confined to the
+window/render boundary. Forking the source or fuzzy pipeline remains out of
+scope.
 
 ## State and Ordering
 
