@@ -32,6 +32,34 @@ That visual direction must sit on top of predictable editing behavior.
 The automatic experience remains inside NvimMate. Opening documentation in an
 external application such as Dash is explicitly deferred.
 
+## Experience Priorities
+
+NvimMate's completion experience is ordered by these priorities:
+
+1. Immediate, correct input and completion behavior.
+2. A coherent native macOS experience.
+3. Animation and visual personality.
+
+Performance is a product feature, not a later optimization. Typing, list
+updates, selection, acceptance, and cancellation must never wait for an
+animation. State changes apply immediately; presentation may transition from
+the previous state afterward.
+
+Animations remain part of the design, but they must be:
+
+- Short, interruptible, and safe to abandon at any frame.
+- Coalesced or skipped while rapid input or completion updates are arriving.
+- Removed or reduced when the system's Reduce Motion setting requests it.
+- Kept off protocol, input, buffer-edit, and synchronous layout critical paths.
+- Measured on representative hardware and simplified when they affect latency,
+  scrolling, frame pacing, energy use, or memory pressure.
+
+Native experience means native behavior as well as native appearance. The
+surface must provide correct keyboard navigation, focus, accessibility,
+typography, scrolling, window-edge placement, display scaling, and teardown.
+Visual materials and effects are optional when they conflict with those
+behaviors or with performance.
+
 ## Ownership Boundary
 
 ### Blink owns
