@@ -191,6 +191,7 @@ actor NeovimProcess {
     private var streamedRedrawGrid: Grid?
     private var activeReverseRequests = 0
     private var completionModel = NvimMateCompletionModel()
+    private var signatureModel = NvimMateSignatureModel()
 
     private let standardErrorHandler: StandardErrorCapture.Handler
     private let inbound: AsyncStream<Inbound>
@@ -236,6 +237,11 @@ actor NeovimProcess {
     nonisolated let completionStates: AsyncStream<NvimMateCompletionState>
     private let completionStatesContinuation:
         AsyncStream<NvimMateCompletionState>.Continuation
+
+    /// Blink's latest resolved signature-help state. Finishes on disconnect.
+    nonisolated let signatureStates: AsyncStream<NvimMateSignatureState>
+    private let signatureStatesContinuation:
+        AsyncStream<NvimMateSignatureState>.Continuation
 
     init(
         limits: RPCResourceLimits = .production,
@@ -283,6 +289,12 @@ actor NeovimProcess {
             bufferingPolicy: .bufferingNewest(1))
         completionStates = completionPair.stream
         completionStatesContinuation = completionPair.continuation
+
+        let signaturePair = AsyncStream.makeStream(
+            of: NvimMateSignatureState.self,
+            bufferingPolicy: .bufferingNewest(1))
+        signatureStates = signaturePair.stream
+        signatureStatesContinuation = signaturePair.continuation
     }
 
     // MARK: Connecting
@@ -808,6 +820,14 @@ actor NeovimProcess {
             return
         }
 
+        if method == "nvimmate_signature",
+           let event = NvimMateSignatureEvent(
+            arguments: arguments, limits: limits),
+           let state = signatureModel.apply(event) {
+            signatureStatesContinuation.yield(state)
+            return
+        }
+
         // An attached UI absorbs the notification channels it supports.
         if let ui {
             switch method {
@@ -937,12 +957,16 @@ actor NeovimProcess {
         if let state = completionModel.invalidate() {
             completionStatesContinuation.yield(state)
         }
+        if let state = signatureModel.invalidate() {
+            signatureStatesContinuation.yield(state)
+        }
         gridsContinuation.finish()
         bellsContinuation.finish()
         documentStatesContinuation.finish()
         progressUpdatesContinuation.finish()
         recentFilePathsContinuation.finish()
         completionStatesContinuation.finish()
+        signatureStatesContinuation.finish()
         inboundContinuation.finish()
         io = nil
     }
@@ -1100,6 +1124,14 @@ extension NeovimProcess {
             until: deadline)
         if case .response(let response) = completionOutcome, response.isError {
             Log.rpc.error("NvimMate completion setup was rejected by Neovim")
+        }
+
+        let signatureOutcome = await requestWaiting(
+            "nvim_exec_lua",
+            [.string(NvimMateSignatureAdapter.setupLua), .array([])],
+            until: deadline)
+        if case .response(let response) = signatureOutcome, response.isError {
+            Log.rpc.error("NvimMate signature setup was rejected by Neovim")
         }
 
         var result = validation

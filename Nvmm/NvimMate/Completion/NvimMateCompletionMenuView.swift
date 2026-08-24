@@ -73,6 +73,9 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
     private var completionState = NvimMateCompletionState.hidden
     private let rowsView = NvimMateCompletionRowsView(frame: .zero)
     private(set) var metrics = NvimMateCompletionMenuMetrics.standard
+    private var labelFont = NSFont.systemFont(ofSize: 13)
+    private var detailFont = NSFont.systemFont(ofSize: 12)
+    private var cellWidth: CGFloat = 10
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -124,10 +127,37 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
         let gutter = max(22, ceil(cellSize.width * 1.25))
         metrics = NvimMateCompletionMenuMetrics(
             rowHeight: rowHeight,
-            preferredWidth: max(520, ceil(cellSize.width * 56)),
+            preferredWidth: max(320, ceil(cellSize.width * 28)),
             horizontalPadding: padding,
             iconGutterWidth: gutter)
+        labelFont = font
+        detailFont = NSFont(descriptor: font.fontDescriptor,
+                            size: max(11, font.pointSize * 0.9)) ?? font
+        cellWidth = max(1, cellSize.width)
         rowsView.setEditorFont(font, metrics: metrics)
+    }
+
+    func metrics(fitting state: NvimMateCompletionState) ->
+        NvimMateCompletionMenuMetrics {
+        var fitted = metrics
+        let widest = state.items.reduce(CGFloat.zero) { width, item in
+            let labelWidth = ceil((item.label as NSString).size(
+                withAttributes: [.font: labelFont]).width)
+            let detailWidth = item.labelDetail.isEmpty ? 0 : ceil(
+                ("  \(item.labelDetail)" as NSString).size(
+                    withAttributes: [.font: detailFont]).width)
+            let metadata = [item.kind,
+                            item.sourceName.isEmpty ? item.sourceID : item.sourceName]
+                .filter { !$0.isEmpty }.joined(separator: "  ")
+            let metadataWidth = metadata.isEmpty
+                ? 0 : NvimMateCompletionRowsView.metadataWidth
+            return max(width, fitted.leadingOffset + labelWidth + detailWidth
+                       + metadataWidth + fitted.horizontalPadding)
+        }
+        fitted.preferredWidth = min(
+            max(max(320, ceil(cellWidth * 28)), widest),
+            ceil(cellWidth * 72))
+        return fitted
     }
 
     func apply(_ state: NvimMateCompletionState, maximumVisibleRows: Int) {
@@ -148,7 +178,7 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
 }
 
 private final class NvimMateCompletionRowsView: NSView {
-    private static let metadataWidth: CGFloat = 120
+    fileprivate static let metadataWidth: CGFloat = 120
     private static let kindIcons = [
         "Text": "T", "Method": "m", "Function": "ƒ", "Constructor": "C",
         "Field": "F", "Variable": "𝑥", "Class": "C", "Interface": "I",

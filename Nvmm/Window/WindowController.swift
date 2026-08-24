@@ -120,6 +120,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private var scroller: NSScroller { scrollerController.view }
     private let progressIndicator = ProgressIndicator(frame: .zero)
     private let completionMenu = NvimMateCompletionMenuView(frame: .zero)
+    private let signatureHelp = NvimMateSignatureView(frame: .zero)
     private var renderManager: RenderContextManager!
     // The Neovim this window drives. Readable by the File menu actions, which
     // live in an extension; nil before `start()` and after the window closes.
@@ -141,6 +142,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private var recentFileTask: Task<Void, Never>?
     private var bellTask: Task<Void, Never>?
     private var completionTask: Task<Void, Never>?
+    private var signatureTask: Task<Void, Never>?
     private var settingsTask: Task<Void, Never>?
     private var frameSaveTask: Task<Void, Never>?
 
@@ -158,6 +160,8 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     // captured per generation so selection previews cannot move the menu.
     private var nativeCompletionState = NvimMateCompletionState.hidden
     private var nativeCompletionAnchorRect: NSRect?
+    private var nativeSignatureState = NvimMateSignatureState.hidden
+    private var nativeSignatureAnchorRect: NSRect?
 
     // The ordered channel from main-actor input handlers to the process actor.
     private let commands: AsyncStream<NvimCommand>
@@ -481,7 +485,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             descriptor: descriptor, size: defaultFontSize,
             scaleFactor: screen.backingScaleFactor)
         gridView.setFont(font)
-        updateNativeCompletionTypography()
+        updateNativeSurfaceTypography()
 
         installGridView(in: window)
         window.animationBehavior = .none
@@ -535,6 +539,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         contentView.addSubview(gridView)
         contentView.addSubview(progressIndicator)
         contentView.addSubview(completionMenu)
+        contentView.addSubview(signatureHelp)
 
         isScrollbarVisible = Settings.verticalScrollbar
         scroller.isHidden = !isScrollbarVisible
@@ -864,6 +869,12 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             }
         }
 
+        signatureTask = Task { [weak self] in
+            for await state in process.signatureStates {
+                self?.applyNativeSignature(state)
+            }
+        }
+
         bellTask = Task { [weak self] in
             for await bell in process.bells {
                 switch bell {
@@ -968,6 +979,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
                 self.applyBackground(grid.defaultBackground)
                 self.gridView.setGrid(grid)
                 self.layoutNativeCompletion()
+                self.layoutNativeSignature()
                 self.scrollerController.update(
                     topline: grid.viewport.topline,
                     botline: grid.viewport.botline,
@@ -1025,9 +1037,13 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         documentStateTask?.cancel()
         recentFileTask?.cancel()
         completionTask?.cancel()
+        signatureTask?.cancel()
         nativeCompletionState = .hidden
         nativeCompletionAnchorRect = nil
         completionMenu.apply(.hidden, maximumVisibleRows: 1)
+        nativeSignatureState = .hidden
+        nativeSignatureAnchorRect = nil
+        signatureHelp.apply(.hidden, maximumVisibleRows: 1)
         // The new session has no tasks of its own yet, so nothing carries over.
         progressTask?.cancel()
         progressHoldTask?.cancel()
@@ -1412,14 +1428,17 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         guard state.isVisible, !state.items.isEmpty else {
             nativeCompletionAnchorRect = nil
             completionMenu.apply(state, maximumVisibleRows: 1)
+            layoutNativeSignature()
             return
         }
         layoutNativeCompletion()
+        layoutNativeSignature()
     }
 
     private func layoutNativeCompletion() {
         guard nativeCompletionState.isVisible,
               !nativeCompletionState.items.isEmpty,
+              !nativeSignatureState.suppressesCompletion,
               window?.isKeyWindow == true,
               let contentView = window?.contentView,
               let insertionRect = nativeCompletionAnchorRect else {
@@ -1429,10 +1448,11 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
         let caret = contentView.convert(insertionRect, from: gridView)
         let container = contentView.convert(gridView.bounds, from: gridView)
+        let metrics = completionMenu.metrics(fitting: nativeCompletionState)
         guard let layout = NvimMateCompletionMenuPlacement.layout(
             caret: caret, within: container,
             itemCount: nativeCompletionState.items.count,
-            metrics: completionMenu.metrics),
+            metrics: metrics),
               layout.frame.width > 0, layout.frame.height > 0 else {
             completionMenu.isHidden = true
             return
@@ -1441,6 +1461,54 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         completionMenu.frame = layout.frame
         completionMenu.apply(
             nativeCompletionState,
+            maximumVisibleRows: layout.visibleRows)
+    }
+
+    private func applyNativeSignature(_ state: NvimMateSignatureState) {
+        let updatesAnchor = state.isVisible
+            && (!nativeSignatureState.isVisible
+                || state.anchorOffset != nativeSignatureState.anchorOffset)
+        if updatesAnchor {
+            nativeSignatureAnchorRect = gridView.insertionRect(
+                offset: state.anchorOffset)
+        }
+        nativeSignatureState = state
+        layoutNativeCompletion()
+        guard state.isVisible, !state.items.isEmpty else {
+            nativeSignatureAnchorRect = nil
+            signatureHelp.apply(state, maximumVisibleRows: 1)
+            return
+        }
+        layoutNativeSignature()
+    }
+
+    private func layoutNativeSignature() {
+        guard nativeSignatureState.isVisible,
+              !nativeSignatureState.items.isEmpty,
+              window?.isKeyWindow == true,
+              let contentView = window?.contentView,
+              let insertionRect = nativeSignatureAnchorRect else {
+            signatureHelp.isHidden = true
+            return
+        }
+
+        let anchor = contentView.convert(insertionRect, from: gridView)
+        let container = contentView.convert(gridView.bounds, from: gridView)
+        let avoidFrame = completionMenu.isHidden ? nil : completionMenu.frame
+        let metrics = signatureHelp.metrics(fitting: nativeSignatureState)
+        guard let layout = NvimMateSignaturePlacement.layout(
+            anchor: anchor, within: container,
+            itemCount: nativeSignatureState.items.count,
+            metrics: metrics,
+            avoiding: avoidFrame),
+              layout.frame.width > 0, layout.frame.height > 0 else {
+            signatureHelp.isHidden = true
+            return
+        }
+
+        signatureHelp.frame = layout.frame
+        signatureHelp.apply(
+            nativeSignatureState,
             maximumVisibleRows: layout.visibleRows)
     }
 
@@ -1610,8 +1678,9 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// from the new cell size.
     private func setFont(_ font: FontFamily) {
         gridView.setFont(font, lineSpace: currentLinespace)
-        updateNativeCompletionTypography()
+        updateNativeSurfaceTypography()
         layoutNativeCompletion()
+        layoutNativeSignature()
         let cell = gridView.cellSize
         window?.resizeIncrements = cell
         gridMinWidthConstraint?.constant = cell.width * CGFloat(minGridColumns)
@@ -1620,9 +1689,10 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         saveFrame()
     }
 
-    private func updateNativeCompletionTypography() {
+    private func updateNativeSurfaceTypography() {
         guard let font = currentPanelFont() else { return }
         completionMenu.setEditorFont(font, cellSize: gridView.cellSize)
+        signatureHelp.setEditorFont(font, cellSize: gridView.cellSize)
     }
 
     /// Returns the zoom result, or nil when it crosses the inclusive 6–72
@@ -1662,6 +1732,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     // drag advancing in whole cells so the grid stays in step with the drawable.
     func windowDidResize(_ notification: Notification) {
         layoutNativeCompletion()
+        layoutNativeSignature()
         // A scrollbar animation resizes the window around a grid that is being
         // held at its current size, so there is nothing to forward.
         guard isReady, !isTogglingScrollbar else { return }
@@ -1713,6 +1784,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         window?.makeFirstResponder(gridView)
         gridView.setActive()
         layoutNativeCompletion()
+        layoutNativeSignature()
     }
 
     func windowDidBecomeMain(_ notification: Notification) {
@@ -1723,6 +1795,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         enqueue(.focus(false))
         gridView.setInactive()
         completionMenu.isHidden = true
+        signatureHelp.isHidden = true
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -1758,6 +1831,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         recentFileTask?.cancel()
         bellTask?.cancel()
         completionTask?.cancel()
+        signatureTask?.cancel()
         progressHoldTask?.cancel()
         settingsTask?.cancel()
         frameSaveTask?.cancel()

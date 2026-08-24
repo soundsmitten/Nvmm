@@ -172,17 +172,19 @@ selection previews cannot move it.
 
 The mirror draws at most ten rows in one content view over a native visual-effect
 backdrop. It uses the editor's active font and cell metrics, reserves a compact
-kind-icon gutter, sizes itself to 56 editor cells where space permits, follows
-Blink's selection, avoids animation and input interception, and places itself
-above or below the anchor according to available space. Blink's own menu remains
-enabled.
+kind-icon gutter, fits itself to the widest bounded item within 28- and 72-cell
+caps, follows Blink's selection, avoids animation and input interception, and
+places itself above or below the anchor according to available space. Blink's
+own menu remains enabled except when every item merely repeats the currently
+active signature.
 
 Targeted parser, reducer, and placement tests pass through the real Xcode test
 target. Live validation against the pinned Blink installation confirmed ranked
 item transport, native rendering, active-font typography, replacement-start
 alignment, selection mirroring, and a stable anchor while cycling items. Native
-selection, acceptance, cancellation, and suppression of Blink's menu remain
-outstanding.
+selection, acceptance, and cancellation remain outstanding. Menu suppression
+is currently limited to the redundant active-signature case; general native
+replacement remains outstanding.
 
 If a Blink patch later proves unavoidable, it must remain confined to the
 window/render boundary. Forking the source or fuzzy pipeline remains out of
