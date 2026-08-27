@@ -47,6 +47,14 @@ nonisolated enum NvimCommand: Sendable {
     /// scrollbar. Carries a line rather than a screen offset because that is
     /// what the scrollbar knows: Neovim reports its viewport in buffer lines.
     case scrollToLine(Int)
+    /// Selects a Blink completion item without accepting it. The generation
+    /// prevents a click from targeting a replacement list.
+    case completionSelect(generation: UInt64, index: Int)
+    /// Selects and accepts a Blink completion item atomically against the
+    /// generation that was visible when the user clicked it.
+    case completionAccept(generation: UInt64, index: Int)
+    /// Chooses which Blink signature overload is active for presentation.
+    case signatureSelect(generation: UInt64, index: Int)
     /// Quit all buffers (`quitall`), forcing (`quitall!`) when `force` is set.
     /// A non-forced quit with unsaved buffers is refused by Neovim, so the
     /// process stays alive and the window is left open.

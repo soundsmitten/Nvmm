@@ -161,6 +161,14 @@ nonisolated struct NvimMateSignatureModel: Sendable {
 }
 
 nonisolated enum NvimMateSignatureAdapter {
+    static let selectLua = #"""
+        local generation, index = ...
+        local bridge = rawget(_G, 'nvimmate_signature_bridge')
+        if type(bridge) == 'table' and type(bridge.select) == 'function' then
+          bridge.select(generation, index)
+        end
+        """#
+
     static let setupLua = #"""
         local bridge = rawget(_G, 'nvimmate_signature_bridge')
         if type(bridge) == 'table' and bridge.version == 2
@@ -328,6 +336,8 @@ nonisolated enum NvimMateSignatureAdapter {
             bridge.signature_labels = nil
             bridge.suppress_completion = false
             bridge.last_show = nil
+            bridge.context = nil
+            bridge.help = nil
             vim.rpcnotify(0, 'nvimmate_signature', {
               type = 'hide', generation = bridge.generation,
             })
@@ -362,6 +372,8 @@ nonisolated enum NvimMateSignatureAdapter {
           local was_suppressed = bridge.suppress_completion
           bridge.signature_labels = labels
           bridge.suppress_completion = suppresses_completion
+          bridge.context = context
+          bridge.help = help
           if suppresses_completion and menu_ok then
             menu.close()
           elseif was_suppressed and original_menu_open and list_ok
@@ -390,10 +402,29 @@ nonisolated enum NvimMateSignatureAdapter {
           bridge.signature_labels = nil
           bridge.suppress_completion = false
           bridge.last_show = nil
+          bridge.context = nil
+          bridge.help = nil
           bridge.generation = bridge.generation + 1
           vim.rpcnotify(0, 'nvimmate_signature', {
             type = 'hide', generation = bridge.generation,
           })
+        end
+        bridge.select = function(generation, index)
+          local help = bridge.help
+          if generation ~= bridge.generation or type(index) ~= 'number'
+            or type(help) ~= 'table' or type(help.signatures) ~= 'table'
+            or index < 0 or index >= #help.signatures
+            or type(bridge.context) ~= 'table' then
+            return false
+          end
+          help.activeSignature = math.floor(index)
+          local trigger_ok, trigger = pcall(
+            require, 'blink.cmp.signature.trigger')
+          if trigger_ok and type(trigger.set_active_signature_help) == 'function' then
+            trigger.set_active_signature_help(help)
+          end
+          window.open_with_signature_help(bridge.context, help)
+          return true
         end
         bridge.attached = true
         """#

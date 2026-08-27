@@ -138,12 +138,9 @@ The list emitters are an internal Blink v1 API. The adapter therefore targets
 the confirmed v1.10.2 shape, detects incompatibility, and fails closed without
 affecting completion.
 
-Suppressing Blink's own window is deliberately not part of the first transport
-slice. Several public keymap operations use Blink's window visibility as a
-behavioral gate. The first slice mirrors Blink state while its menu remains the
-fallback. Native replacement follows only after selection, acceptance,
-cancellation, documentation, and visibility semantics have an equivalent
-ordered path.
+Suppressing Blink's own window was deliberately excluded from the first
+transport slice. Several public keymap operations use Blink's window visibility
+as a behavioral gate, so replacement also needs to preserve those semantics.
 
 The next implementation steps are:
 
@@ -156,16 +153,17 @@ The next implementation steps are:
 
 ## Transport Checkpoint
 
-The first transport checkpoint now implements those five steps. A
+The transport checkpoint implements those five steps. A
 self-contained `NvimMateCompletionAdapter` attaches to the confirmed Blink v1
 list emitters, coalesces rapid updates onto Neovim's scheduled queue, bounds the
-payload, and broadcasts show, selection, and hide events. It deliberately does
-not disable Blink's menu.
+payload, and broadcasts show, selection, and hide events. Once attached, it
+replaces Blink's menu-rendering boundary while retaining the original functions
+for fail-closed restoration.
 
 `NeovimProcess` defensively decodes those events into a generation-checked,
 newest-only stream of complete completion state. `WindowController` observes
-that stream, invalidates it during a handoff, and now presents a plain native
-AppKit mirror. The adapter publishes a bounded display-cell offset from Blink's
+that stream, invalidates it during a handoff, and presents a native AppKit
+surface. The adapter publishes a bounded display-cell offset from Blink's
 replacement start; the grid translates it relative to its authoritative cursor.
 The menu captures that anchor once per list generation so Blink's auto-insert
 selection previews cannot move it.
@@ -173,18 +171,26 @@ selection previews cannot move it.
 The mirror draws at most ten rows in one content view over a native visual-effect
 backdrop. It uses the editor's active font and cell metrics, reserves a compact
 kind-icon gutter, fits itself to the widest bounded item within 28- and 72-cell
-caps, follows Blink's selection, avoids animation and input interception, and
-places itself above or below the anchor according to available space. Blink's
-own menu remains enabled except when every item merely repeats the currently
-active signature.
+caps, follows Blink's selection, avoids animation, and places itself above or
+below the anchor according to available space.
 
 Targeted parser, reducer, and placement tests pass through the real Xcode test
 target. Live validation against the pinned Blink installation confirmed ranked
 item transport, native rendering, active-font typography, replacement-start
 alignment, selection mirroring, and a stable anchor while cycling items. Native
-selection, acceptance, and cancellation remain outstanding. Menu suppression
-is currently limited to the redundant active-signature case; general native
-replacement remains outstanding.
+mouse selection and double-click acceptance now return generation-checked
+intents through the window's ordered command stream. While the adapter is
+attached, it suppresses Blink's completion-window renderer and reports the
+native surface through Blink's public visibility checks. Blink continues to own
+ranking, selection, acceptance, cancellation, and buffer edits. If the adapter
+cannot attach, Blink's renderer remains unchanged. If its RPC channel
+disappears from a borrowed Neovim, the next completion restores Blink's
+renderer before it opens the fallback menu.
+
+Overflowing native lists use a small overlay scroller and consume scroll-wheel
+events only over the panel. Scrolling changes the visible viewport without
+changing Blink's selected item; clicking a completion selects it through Blink,
+and double-clicking accepts that exact generation and index.
 
 If a Blink patch later proves unavoidable, it must remain confined to the
 window/render boundary. Forking the source or fuzzy pipeline remains out of

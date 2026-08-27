@@ -38,6 +38,12 @@ Before editing:
   final diff.
 - If meaningful verification requires a build, app launch, or Metal-backed
   test, state that boundary and ask first.
+- A sandboxed `xcodebuild` may falsely report a missing Metal Toolchain because
+  it cannot read or update Xcode's component mapping under
+  `~/Library/Developer/Xcode`. Before downloading anything, inspect
+  `xcodebuild -showComponent MetalToolchain -json` outside the sandbox. If it
+  reports `"status": "installed"`, rerun the explicitly authorized build
+  outside the sandbox. Download the component only with explicit permission.
 
 ## Repository Map
 

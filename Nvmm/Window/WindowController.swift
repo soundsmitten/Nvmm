@@ -508,6 +508,18 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         gridView.sendFeedkeys = { [weak self] keys in
             self?.enqueue(.feedkeys(keys))
         }
+        completionMenu.onSelect = { [weak self] generation, index in
+            self?.enqueue(.completionSelect(
+                generation: generation, index: index))
+        }
+        completionMenu.onAccept = { [weak self] generation, index in
+            self?.enqueue(.completionAccept(
+                generation: generation, index: index))
+        }
+        signatureHelp.onSelect = { [weak self] generation, index in
+            self?.enqueue(.signatureSelect(
+                generation: generation, index: index))
+        }
         gridView.sendUndoRedo = { [weak self] action, reply in
             guard let self else {
                 reply(.unavailable)

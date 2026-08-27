@@ -575,6 +575,18 @@ actor NeovimProcess {
             // accounted for, and it takes the cursor along, which is what
             // dragging a scrollbar is expected to do.
             notify("nvim_command", [.string("normal! \(line)Gzt")])
+        case .completionSelect(let generation, let index):
+            performNvimMateAction(
+                NvimMateCompletionAdapter.selectLua,
+                generation: generation, index: index)
+        case .completionAccept(let generation, let index):
+            performNvimMateAction(
+                NvimMateCompletionAdapter.acceptLua,
+                generation: generation, index: index)
+        case .signatureSelect(let generation, let index):
+            performNvimMateAction(
+                NvimMateSignatureAdapter.selectLua,
+                generation: generation, index: index)
         case .quit(let force):
             // `quitall`/`quitall!` end every window. The app checks for unsaved
             // buffers and confirms with the user before a non-forced quit, so
@@ -584,6 +596,16 @@ actor NeovimProcess {
             notify("nvim_command",
                    [.string(force ? "silent! quitall!" : "silent! quitall")])
         }
+    }
+
+    private func performNvimMateAction(
+        _ lua: String, generation: UInt64, index: Int
+    ) {
+        guard index >= 0 else { return }
+        notify("nvim_exec_lua", [
+            .string(lua),
+            .array([.int(MPInteger(generation)), .int(MPInteger(index))]),
+        ])
     }
 
     /// Streams a paste through result-bearing requests. Keeping each request
@@ -1053,6 +1075,16 @@ extension NeovimProcess {
 
         let (validation, capabilities) = validateAPIMetadata(api.result, requested: options)
         guard validation.status == .success else { return validation }
+        let rpcChannel: MPValue
+        if let channel = api.result.arrayValue?.first?.integer,
+           channel.signed > 0 {
+            rpcChannel = .int(channel)
+        } else {
+            // API metadata validation intentionally concerns capabilities. If
+            // its advisory channel id is absent, the native bridge still works
+            // but omits its borrowed-server liveness restoration check.
+            rpcChannel = .null
+        }
 
         let clientOutcome = await requestWaiting(
             "nvim_set_client_info", clientInfoArguments(), until: deadline)
@@ -1120,7 +1152,7 @@ extension NeovimProcess {
         // changes. Do not turn an adapter failure into a failed UI attachment.
         let completionOutcome = await requestWaiting(
             "nvim_exec_lua",
-            [.string(NvimMateCompletionAdapter.setupLua), .array([])],
+            [.string(NvimMateCompletionAdapter.setupLua), .array([rpcChannel])],
             until: deadline)
         if case .response(let response) = completionOutcome, response.isError {
             Log.rpc.error("NvimMate completion setup was rejected by Neovim")

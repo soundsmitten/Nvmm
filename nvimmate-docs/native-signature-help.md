@@ -49,6 +49,14 @@ and maximum cell-width caps. Documentation rendering, scrolling controls,
 animation, signature-window replacement, and external documentation
 applications are deferred.
 
+Overflowing overload lists have a native overlay scroller and consume the
+scroll wheel only inside the panel. A row click sends a generation-checked
+selection intent to the adapter. The pinned Blink version has no public
+overload-selection command, so the adapter updates Blink's existing
+`active_signature_help`, invokes its normal signature render path, and mirrors
+the resulting state back. This prototypes the API Blink should eventually own;
+NvimMate never keeps a private active-overload selection.
+
 ## Positioning
 
 The current grid cursor is authoritative. The adapter sends only a bounded

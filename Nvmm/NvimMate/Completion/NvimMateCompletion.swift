@@ -177,13 +177,36 @@ nonisolated struct NvimMateCompletionModel: Sendable {
 }
 
 nonisolated enum NvimMateCompletionAdapter {
-    static let setupLua = #"""
+    static let selectLua = #"""
+        local generation, index = ...
         local bridge = rawget(_G, 'nvimmate_completion_bridge')
-        if type(bridge) ~= 'table' or bridge.version ~= 1 then
-          bridge = { version = 1, generation = 0, attached = false, pending = nil,
-                     scheduled = false }
+        if type(bridge) == 'table' and type(bridge.select) == 'function' then
+          bridge.select(generation, index)
+        end
+        """#
+
+    static let acceptLua = #"""
+        local generation, index = ...
+        local bridge = rawget(_G, 'nvimmate_completion_bridge')
+        if type(bridge) == 'table' and type(bridge.accept) == 'function' then
+          bridge.accept(generation, index)
+        end
+        """#
+
+    static let setupLua = #"""
+        local channel = ...
+        local bridge = rawget(_G, 'nvimmate_completion_bridge')
+        if type(bridge) == 'table' and bridge.version ~= 2
+          and type(bridge.restore) == 'function' then
+          pcall(bridge.restore)
+        end
+        if type(bridge) ~= 'table' or bridge.version ~= 2 then
+          bridge = { version = 2, generation = 0, attached = false,
+                     native_visible = false, pending = nil, scheduled = false }
           _G.nvimmate_completion_bridge = bridge
         end
+        bridge.channel = type(channel) == 'number' and channel > 0
+          and math.floor(channel) or nil
 
         local max_items = 200
         local max_text_bytes = 4096
@@ -268,6 +291,14 @@ nonisolated enum NvimMateCompletionAdapter {
         end
 
         local function show(items, selected, context)
+          if type(bridge.channel) == 'number' then
+            local ok, info = pcall(vim.api.nvim_get_chan_info, bridge.channel)
+            if not ok or type(info) ~= 'table' or next(info) == nil then
+              if type(bridge.restore) == 'function' then bridge.restore() end
+              return
+            end
+          end
+          bridge.native_visible = true
           bridge.generation = bridge.generation + 1
           queue({ type = 'show', generation = bridge.generation,
                   items = items, selected = selected,
@@ -282,8 +313,26 @@ nonisolated enum NvimMateCompletionAdapter {
             or type(list.select_emitter) ~= 'table'
             or type(list.hide_emitter) ~= 'table'
             or type(list.show_emitter.on) ~= 'function'
+            or type(list.show_emitter.off) ~= 'function'
             or type(list.select_emitter.on) ~= 'function'
-            or type(list.hide_emitter.on) ~= 'function' then
+            or type(list.select_emitter.off) ~= 'function'
+            or type(list.hide_emitter.on) ~= 'function'
+            or type(list.hide_emitter.off) ~= 'function' then
+            return false
+          end
+          local menu_ok, menu = pcall(
+            require, 'blink.cmp.completion.windows.menu')
+          local cmp_ok, cmp = pcall(require, 'blink.cmp')
+          if not menu_ok or type(menu) ~= 'table'
+            or type(menu.open_with_items) ~= 'function'
+            or type(menu.open_loading) ~= 'function'
+            or type(menu.open) ~= 'function' or type(menu.close) ~= 'function'
+            or type(menu.set_selected_item_idx) ~= 'function'
+            or type(menu.reset_auto_show) ~= 'function'
+            or type(menu.win) ~= 'table' or type(menu.win.is_open) ~= 'function'
+            or not cmp_ok or type(cmp) ~= 'table'
+            or type(cmp.is_visible) ~= 'function'
+            or type(cmp.is_menu_visible) ~= 'function' then
             return false
           end
           local types_ok, types = pcall(require, 'blink.cmp.types')
@@ -294,10 +343,107 @@ nonisolated enum NvimMateCompletionAdapter {
 
           bridge.attached = true
           bridge.list = list
-          list.show_emitter:on(function(event)
+          bridge.original_menu_open_with_items = menu.open_with_items
+          bridge.original_menu_open_loading = menu.open_loading
+          bridge.original_menu_open = menu.open
+          bridge.original_is_visible = cmp.is_visible
+          bridge.original_is_menu_visible = cmp.is_menu_visible
+          -- Avoid Blink's draw work as well as its window. Its public commands
+          -- still need to perceive the native surface as a visible menu.
+          bridge.menu_open_with_items = function(context, items)
+            if not bridge.attached then
+              return bridge.original_menu_open_with_items(context, items)
+            end
+            menu.context = context
+            menu.items = items
+            menu.set_selected_item_idx(
+              menu.selected_item_idx ~= nil
+                and math.min(menu.selected_item_idx, #items) or nil)
+            menu.reset_auto_show()
+          end
+          bridge.menu_open_loading = function(context)
+            if not bridge.attached then
+              return bridge.original_menu_open_loading(context)
+            end
+            menu.context = context
+            menu.items = {}
+            menu.set_selected_item_idx(nil)
+            menu.reset_auto_show()
+          end
+          bridge.menu_open = function(...)
+            if bridge.attached then return end
+            return bridge.original_menu_open(...)
+          end
+          bridge.is_visible = function()
+            return bridge.attached and bridge.native_visible
+              or bridge.original_is_visible()
+          end
+          bridge.is_menu_visible = function()
+            return bridge.attached and bridge.native_visible
+              or bridge.original_is_menu_visible()
+          end
+          menu.open_with_items = bridge.menu_open_with_items
+          menu.open_loading = bridge.menu_open_loading
+          menu.open = bridge.menu_open
+          cmp.is_visible = bridge.is_visible
+          cmp.is_menu_visible = bridge.is_menu_visible
+          bridge.restore = function()
+            bridge.attached = false
+            bridge.native_visible = false
+            bridge.pending = nil
+            if bridge.show_listener then
+              list.show_emitter:off(bridge.show_listener)
+              bridge.show_listener = nil
+            end
+            if bridge.select_listener then
+              list.select_emitter:off(bridge.select_listener)
+              bridge.select_listener = nil
+            end
+            if bridge.hide_listener then
+              list.hide_emitter:off(bridge.hide_listener)
+              bridge.hide_listener = nil
+            end
+            if menu.open_with_items == bridge.menu_open_with_items then
+              menu.open_with_items = bridge.original_menu_open_with_items
+            end
+            if menu.open_loading == bridge.menu_open_loading then
+              menu.open_loading = bridge.original_menu_open_loading
+            end
+            if menu.open == bridge.menu_open then
+              menu.open = bridge.original_menu_open
+            end
+            if cmp.is_visible == bridge.is_visible then
+              cmp.is_visible = bridge.original_is_visible
+            end
+            if cmp.is_menu_visible == bridge.is_menu_visible then
+              cmp.is_menu_visible = bridge.original_is_menu_visible
+            end
+            if type(list.items) == 'table' and #list.items > 0
+              and list.context ~= nil then
+              menu.open_with_items(list.context, list.items)
+            end
+          end
+          if menu.win:is_open() then menu.close() end
+          bridge.select = function(generation, index)
+            if generation ~= bridge.generation or type(index) ~= 'number'
+              or index < 0 or index >= #list.items then
+              return false
+            end
+            return list.select(math.floor(index) + 1, {
+              auto_insert = false, is_explicit_selection = true,
+            })
+          end
+          bridge.accept = function(generation, index)
+            if generation ~= bridge.generation or type(index) ~= 'number'
+              or index < 0 or index >= #list.items then
+              return false
+            end
+            return list.accept({ index = math.floor(index) + 1 })
+          end
+          bridge.show_listener = function(event)
             show(event.items, list.selected_item_idx, event.context)
-          end)
-          list.select_emitter:on(function(event)
+          end
+          bridge.select_listener = function(event)
             local selected = type(event.idx) == 'number' and event.idx - 1 or -1
             local pending = bridge.pending
             if pending and pending.type == 'show'
@@ -309,11 +455,15 @@ nonisolated enum NvimMateCompletionAdapter {
               queue({ type = 'select', generation = bridge.generation,
                       selected = selected })
             end
-          end)
-          list.hide_emitter:on(function()
+          end
+          bridge.hide_listener = function()
+            bridge.native_visible = false
             bridge.generation = bridge.generation + 1
             queue({ type = 'hide', generation = bridge.generation })
-          end)
+          end
+          list.show_emitter:on(bridge.show_listener)
+          list.select_emitter:on(bridge.select_listener)
+          list.hide_emitter:on(bridge.hide_listener)
           if type(list.items) == 'table' and #list.items > 0
             and list.context ~= nil then
             show(list.items, list.selected_item_idx, list.context)

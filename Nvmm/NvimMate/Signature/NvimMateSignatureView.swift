@@ -84,9 +84,13 @@ nonisolated enum NvimMateSignaturePlacement {
 
 final class NvimMateSignatureView: NSVisualEffectView {
     private let rowsView = NvimMateSignatureRowsView(frame: .zero)
+    private let verticalScroller = NvimMateListScroller(frame: .zero)
     private(set) var metrics = NvimMateSignatureMetrics.standard
     private var labelFont = NSFont.systemFont(ofSize: 13)
     private var cellWidth: CGFloat = 10
+    private var signatureState = NvimMateSignatureState.hidden
+    private var preciseScrollRemainder: CGFloat = 0
+    var onSelect: ((UInt64, Int) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -106,6 +110,14 @@ final class NvimMateSignatureView: NSVisualEffectView {
         rowsView.autoresizingMask = [.width, .height]
         addSubview(rowsView)
 
+        verticalScroller.scrollerStyle = .overlay
+        verticalScroller.controlSize = .mini
+        updateScrollerKnobStyle()
+        verticalScroller.target = self
+        verticalScroller.action = #selector(scrollbarChanged(_:))
+        verticalScroller.isHidden = true
+        addSubview(verticalScroller)
+
         setAccessibilityElement(true)
         setAccessibilityRole(.list)
         setAccessibilityLabel(String(localized: "Signatures"))
@@ -119,7 +131,37 @@ final class NvimMateSignatureView: NSVisualEffectView {
 
     override var isFlipped: Bool { true }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateScrollerKnobStyle()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden else { return nil }
+        return super.hitTest(point) ?? self
+    }
+
+    override func layout() {
+        super.layout()
+        let width = NSScroller.scrollerWidth(
+            for: verticalScroller.controlSize,
+            scrollerStyle: verticalScroller.scrollerStyle)
+        verticalScroller.frame = CGRect(
+            x: bounds.maxX - width - 2, y: bounds.minY + 5,
+            width: width, height: max(0, bounds.height - 10))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = rowsView.convert(event.locationInWindow, from: nil)
+        guard let index = rowsView.itemIndex(at: point) else { return }
+        onSelect?(signatureState.generation, index)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let rows = scrollRows(for: event)
+        guard rows != 0, rowsView.scroll(by: rows) else { return }
+        updateScroller()
+    }
 
     override func updateLayer() {
         super.updateLayer()
@@ -152,7 +194,9 @@ final class NvimMateSignatureView: NSVisualEffectView {
     }
 
     func apply(_ state: NvimMateSignatureState, maximumVisibleRows: Int) {
+        signatureState = state
         rowsView.apply(state, maximumVisibleRows: maximumVisibleRows)
+        updateScroller()
         guard state.isVisible, !state.items.isEmpty else {
             isHidden = true
             setAccessibilityValue(nil)
@@ -163,12 +207,47 @@ final class NvimMateSignatureView: NSVisualEffectView {
             state.items.indices.contains($0) ? state.items[$0].label : nil
         })
     }
+
+    @objc private func scrollbarChanged(_ sender: NSScroller) {
+        switch sender.hitPart {
+        case .decrementLine: _ = rowsView.scroll(by: -1)
+        case .incrementLine: _ = rowsView.scroll(by: 1)
+        case .decrementPage: _ = rowsView.scroll(by: -rowsView.visibleCount)
+        case .incrementPage: _ = rowsView.scroll(by: rowsView.visibleCount)
+        default: rowsView.setScrollFraction(sender.doubleValue)
+        }
+        updateScroller()
+    }
+
+    private func updateScroller() {
+        verticalScroller.isHidden = !rowsView.canScroll
+        verticalScroller.knobProportion = rowsView.knobProportion
+        verticalScroller.doubleValue = rowsView.scrollFraction
+        verticalScroller.needsDisplay = true
+    }
+
+    private func updateScrollerKnobStyle() {
+        verticalScroller.knobStyle = effectiveAppearance.bestMatch(
+            from: [.darkAqua, .aqua]) == .darkAqua ? .light : .dark
+    }
+
+    private func scrollRows(for event: NSEvent) -> Int {
+        if event.hasPreciseScrollingDeltas {
+            if event.phase == .began { preciseScrollRemainder = 0 }
+            preciseScrollRemainder += event.scrollingDeltaY
+            let rows = Int(preciseScrollRemainder / metrics.rowHeight)
+            preciseScrollRemainder -= CGFloat(rows) * metrics.rowHeight
+            return -rows
+        }
+        return event.scrollingDeltaY > 0 ? -1
+            : (event.scrollingDeltaY < 0 ? 1 : 0)
+    }
 }
 
 private final class NvimMateSignatureRowsView: NSView {
+    private static let scrollerGutter: CGFloat = 16
     private var signatureState = NvimMateSignatureState.hidden
-    private var maximumRows = NvimMateSignaturePlacement.maximumVisibleRows
-    private var firstVisibleIndex = 0
+    private var viewport = NvimMateListViewport()
     private var metrics = NvimMateSignatureMetrics.standard
     private var labelFont = NSFont.systemFont(ofSize: 13)
     private var activeFont = NSFont.boldSystemFont(ofSize: 13)
@@ -176,6 +255,11 @@ private final class NvimMateSignatureRowsView: NSView {
     override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var canScroll: Bool { viewport.canScroll }
+    var visibleCount: Int { viewport.visibleCount }
+    var knobProportion: CGFloat { CGFloat(viewport.knobProportion) }
+    var scrollFraction: Double { viewport.fraction }
 
     func setEditorFont(_ font: NSFont,
                        metrics: NvimMateSignatureMetrics) {
@@ -189,14 +273,14 @@ private final class NvimMateSignatureRowsView: NSView {
 
     func apply(_ state: NvimMateSignatureState, maximumVisibleRows: Int) {
         signatureState = state
-        maximumRows = max(1, maximumVisibleRows)
+        viewport.update(
+            itemCount: state.items.count,
+            visibleCount: max(1, maximumVisibleRows))
         if let active = state.activeIndex,
            state.items.indices.contains(active) {
-            firstVisibleIndex = min(
-                max(0, active - maximumRows / 2),
-                max(0, state.items.count - maximumRows))
+            viewport.reveal(active)
         } else {
-            firstVisibleIndex = 0
+            viewport.reset()
         }
         needsDisplay = true
     }
@@ -204,8 +288,9 @@ private final class NvimMateSignatureRowsView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard signatureState.isVisible else { return }
         let end = min(
-            signatureState.items.count, firstVisibleIndex + maximumRows)
-        for (row, index) in (firstVisibleIndex..<end).enumerated() {
+            signatureState.items.count,
+            viewport.firstIndex + viewport.visibleCount)
+        for (row, index) in (viewport.firstIndex..<end).enumerated() {
             let rowRect = CGRect(
                 x: 0,
                 y: NvimMateSignaturePlacement.verticalPadding / 2
@@ -216,6 +301,24 @@ private final class NvimMateSignatureRowsView: NSView {
             draw(signatureState.items[index], in: rowRect,
                  active: index == signatureState.activeIndex)
         }
+    }
+
+    func itemIndex(at point: CGPoint) -> Int? {
+        viewport.itemIndex(
+            atY: point.y, rowHeight: metrics.rowHeight,
+            verticalPadding: NvimMateSignaturePlacement.verticalPadding)
+    }
+
+    @discardableResult
+    func scroll(by rows: Int) -> Bool {
+        guard viewport.scroll(by: rows) else { return false }
+        needsDisplay = true
+        return true
+    }
+
+    func setScrollFraction(_ fraction: Double) {
+        viewport.setFraction(fraction)
+        needsDisplay = true
     }
 
     private func draw(_ item: NvimMateSignatureItem, in rowRect: CGRect,
@@ -248,7 +351,10 @@ private final class NvimMateSignatureRowsView: NSView {
             x: metrics.horizontalPadding,
             y: rowRect.minY
                 + max(0, (rowRect.height - labelFont.pointSize - 4) / 2),
-            width: max(0, rowRect.width - metrics.horizontalPadding * 2),
+            width: max(
+                0,
+                rowRect.width - metrics.horizontalPadding * 2
+                    - (viewport.canScroll ? Self.scrollerGutter : 0)),
             height: rowRect.height)
         text.draw(with: textRect, options: [
             .usesLineFragmentOrigin, .truncatesLastVisibleLine,

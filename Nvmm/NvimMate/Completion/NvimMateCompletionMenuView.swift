@@ -72,10 +72,14 @@ nonisolated enum NvimMateCompletionMenuPlacement {
 final class NvimMateCompletionMenuView: NSVisualEffectView {
     private var completionState = NvimMateCompletionState.hidden
     private let rowsView = NvimMateCompletionRowsView(frame: .zero)
+    private let verticalScroller = NvimMateListScroller(frame: .zero)
     private(set) var metrics = NvimMateCompletionMenuMetrics.standard
     private var labelFont = NSFont.systemFont(ofSize: 13)
     private var detailFont = NSFont.systemFont(ofSize: 12)
     private var cellWidth: CGFloat = 10
+    private var preciseScrollRemainder: CGFloat = 0
+    var onSelect: ((UInt64, Int) -> Void)?
+    var onAccept: ((UInt64, Int) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -97,6 +101,14 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
         rowsView.autoresizingMask = [.width, .height]
         addSubview(rowsView)
 
+        verticalScroller.scrollerStyle = .overlay
+        verticalScroller.controlSize = .mini
+        updateScrollerKnobStyle()
+        verticalScroller.target = self
+        verticalScroller.action = #selector(scrollbarChanged(_:))
+        verticalScroller.isHidden = true
+        addSubview(verticalScroller)
+
         setAccessibilityElement(true)
         setAccessibilityRole(.list)
         setAccessibilityLabel(String(localized: "Completions"))
@@ -110,10 +122,40 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
 
     override var isFlipped: Bool { true }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateScrollerKnobStyle()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // This checkpoint mirrors Blink and must not steal mouse input from the
-        // editor. Native selection and acceptance arrive in the next slice.
-        nil
+        guard !isHidden else { return nil }
+        return super.hitTest(point) ?? self
+    }
+
+    override func layout() {
+        super.layout()
+        let width = NSScroller.scrollerWidth(
+            for: verticalScroller.controlSize,
+            scrollerStyle: verticalScroller.scrollerStyle)
+        verticalScroller.frame = CGRect(
+            x: bounds.maxX - width - 2, y: bounds.minY + 5,
+            width: width, height: max(0, bounds.height - 10))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = rowsView.convert(event.locationInWindow, from: nil)
+        guard let index = rowsView.itemIndex(at: point) else { return }
+        if event.clickCount >= 2 {
+            onAccept?(completionState.generation, index)
+        } else {
+            onSelect?(completionState.generation, index)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let rows = scrollRows(for: event)
+        guard rows != 0, rowsView.scroll(by: rows) else { return }
+        updateScroller()
     }
 
     override func updateLayer() {
@@ -163,6 +205,7 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
     func apply(_ state: NvimMateCompletionState, maximumVisibleRows: Int) {
         completionState = state
         rowsView.apply(state, maximumVisibleRows: maximumVisibleRows)
+        updateScroller()
 
         guard state.isVisible, !state.items.isEmpty else {
             isHidden = true
@@ -175,10 +218,46 @@ final class NvimMateCompletionMenuView: NSVisualEffectView {
             state.items.indices.contains($0) ? state.items[$0].label : nil
         })
     }
+
+    @objc private func scrollbarChanged(_ sender: NSScroller) {
+        switch sender.hitPart {
+        case .decrementLine: _ = rowsView.scroll(by: -1)
+        case .incrementLine: _ = rowsView.scroll(by: 1)
+        case .decrementPage: _ = rowsView.scroll(by: -rowsView.visibleCount)
+        case .incrementPage: _ = rowsView.scroll(by: rowsView.visibleCount)
+        default: rowsView.setScrollFraction(sender.doubleValue)
+        }
+        updateScroller()
+    }
+
+    private func updateScroller() {
+        verticalScroller.isHidden = !rowsView.canScroll
+        verticalScroller.knobProportion = rowsView.knobProportion
+        verticalScroller.doubleValue = rowsView.scrollFraction
+        verticalScroller.needsDisplay = true
+    }
+
+    private func updateScrollerKnobStyle() {
+        verticalScroller.knobStyle = effectiveAppearance.bestMatch(
+            from: [.darkAqua, .aqua]) == .darkAqua ? .light : .dark
+    }
+
+    private func scrollRows(for event: NSEvent) -> Int {
+        if event.hasPreciseScrollingDeltas {
+            if event.phase == .began { preciseScrollRemainder = 0 }
+            preciseScrollRemainder += event.scrollingDeltaY
+            let rows = Int(preciseScrollRemainder / metrics.rowHeight)
+            preciseScrollRemainder -= CGFloat(rows) * metrics.rowHeight
+            return -rows
+        }
+        return event.scrollingDeltaY > 0 ? -1
+            : (event.scrollingDeltaY < 0 ? 1 : 0)
+    }
 }
 
 private final class NvimMateCompletionRowsView: NSView {
     fileprivate static let metadataWidth: CGFloat = 120
+    private static let scrollerGutter: CGFloat = 16
     private static let kindIcons = [
         "Text": "T", "Method": "m", "Function": "ƒ", "Constructor": "C",
         "Field": "F", "Variable": "𝑥", "Class": "C", "Interface": "I",
@@ -190,8 +269,7 @@ private final class NvimMateCompletionRowsView: NSView {
     ]
 
     private var completionState = NvimMateCompletionState.hidden
-    private var firstVisibleIndex = 0
-    private var maximumRows = NvimMateCompletionMenuPlacement.maximumVisibleRows
+    private var viewport = NvimMateListViewport()
     private var metrics = NvimMateCompletionMenuMetrics.standard
     private var labelFont = NSFont.systemFont(ofSize: 13)
     private var detailFont = NSFont.systemFont(ofSize: 12)
@@ -201,6 +279,11 @@ private final class NvimMateCompletionRowsView: NSView {
     override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var canScroll: Bool { viewport.canScroll }
+    var visibleCount: Int { viewport.visibleCount }
+    var knobProportion: CGFloat { CGFloat(viewport.knobProportion) }
+    var scrollFraction: Double { viewport.fraction }
 
     func setEditorFont(_ font: NSFont,
                        metrics: NvimMateCompletionMenuMetrics) {
@@ -218,15 +301,17 @@ private final class NvimMateCompletionRowsView: NSView {
     func apply(_ state: NvimMateCompletionState, maximumVisibleRows: Int) {
         let generationChanged = state.generation != completionState.generation
         completionState = state
-        maximumRows = max(1, maximumVisibleRows)
+        viewport.update(
+            itemCount: state.items.count,
+            visibleCount: max(1, maximumVisibleRows))
 
         guard state.isVisible, !state.items.isEmpty else {
-            firstVisibleIndex = 0
+            viewport.reset()
             needsDisplay = true
             return
         }
 
-        if generationChanged { firstVisibleIndex = 0 }
+        if generationChanged { viewport.reset() }
         keepSelectionVisible()
         needsDisplay = true
     }
@@ -250,23 +335,34 @@ private final class NvimMateCompletionRowsView: NSView {
 
     private var visibleRange: Range<Int> {
         let end = min(completionState.items.count,
-                      firstVisibleIndex + maximumRows)
-        return firstVisibleIndex..<end
+                      viewport.firstIndex + viewport.visibleCount)
+        return viewport.firstIndex..<end
     }
 
     private func keepSelectionVisible() {
         guard let selected = completionState.selectedIndex,
               completionState.items.indices.contains(selected) else {
-            firstVisibleIndex = min(
-                firstVisibleIndex,
-                max(0, completionState.items.count - maximumRows))
             return
         }
-        if selected < firstVisibleIndex {
-            firstVisibleIndex = selected
-        } else if selected >= firstVisibleIndex + maximumRows {
-            firstVisibleIndex = selected - maximumRows + 1
-        }
+        viewport.reveal(selected)
+    }
+
+    func itemIndex(at point: CGPoint) -> Int? {
+        viewport.itemIndex(
+            atY: point.y, rowHeight: metrics.rowHeight,
+            verticalPadding: NvimMateCompletionMenuPlacement.verticalPadding)
+    }
+
+    @discardableResult
+    func scroll(by rows: Int) -> Bool {
+        guard viewport.scroll(by: rows) else { return false }
+        needsDisplay = true
+        return true
+    }
+
+    func setScrollFraction(_ fraction: Double) {
+        viewport.setFraction(fraction)
+        needsDisplay = true
     }
 
     private func draw(_ item: NvimMateCompletionItem, in rowRect: CGRect,
@@ -326,11 +422,13 @@ private final class NvimMateCompletionRowsView: NSView {
             .filter { !$0.isEmpty }.joined(separator: "  ")
         let showsMetadata = !metadata.isEmpty && rowRect.width >= 260
         let metadataSpace = showsMetadata ? Self.metadataWidth : 0
+        let trailingPadding = metrics.horizontalPadding
+            + (viewport.canScroll ? Self.scrollerGutter : 0)
         let textRect = CGRect(
             x: metrics.leadingOffset,
             y: rowRect.minY + max(0, (rowRect.height - labelFont.pointSize - 4) / 2),
             width: max(0, rowRect.width - metrics.leadingOffset
-                       - metrics.horizontalPadding - metadataSpace),
+                       - trailingPadding - metadataSpace),
             height: rowRect.height)
         text.draw(with: textRect, options: [
             .usesLineFragmentOrigin, .truncatesLastVisibleLine,
@@ -341,7 +439,7 @@ private final class NvimMateCompletionRowsView: NSView {
         metadataParagraph.alignment = .right
         metadataParagraph.lineBreakMode = .byTruncatingHead
         let metadataRect = CGRect(
-            x: rowRect.maxX - metrics.horizontalPadding - Self.metadataWidth,
+            x: rowRect.maxX - trailingPadding - Self.metadataWidth,
             y: rowRect.minY + max(0, (rowRect.height - metadataFont.pointSize - 3) / 2),
             width: Self.metadataWidth,
             height: rowRect.height)
