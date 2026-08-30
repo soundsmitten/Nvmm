@@ -53,8 +53,12 @@ nonisolated enum NvimMateSignaturePlacement {
         let placeBelow: Bool
         if avoidIsBelow != avoidIsAbove {
             placeBelow = !avoidIsBelow
+        } else if above >= desiredHeight {
+            placeBelow = false
+        } else if below >= desiredHeight {
+            placeBelow = true
         } else {
-            placeBelow = below >= desiredHeight || below >= above
+            placeBelow = below >= above
         }
         let availableHeight = placeBelow ? below : above
         let rowsThatFit = Int(floor(
@@ -187,9 +191,7 @@ final class NvimMateSignatureView: NSVisualEffectView {
                 withAttributes: [.font: labelFont]).width)
                 + fitted.horizontalPadding * 2)
         }
-        fitted.preferredWidth = min(
-            max(max(240, ceil(cellWidth * 18)), widest),
-            ceil(cellWidth * 72))
+        fitted.preferredWidth = max(max(240, ceil(cellWidth * 18)), widest)
         return fitted
     }
 

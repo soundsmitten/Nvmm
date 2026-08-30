@@ -199,6 +199,58 @@ final class NvimMateExtensionHostTests: XCTestCase {
         }
     }
 
+    func testSignatureAdapterSuppressesAndRestoresBlinkWindow() async throws {
+        try await withNvim { process in
+            let fixture = #"""
+                _G.nvimmate_signature_test = { opens = 0 }
+                package.loaded['blink.cmp.signature.window'] = nil
+                package.preload['blink.cmp.signature.window'] = function()
+                  return {
+                    open_with_signature_help = function()
+                      _G.nvimmate_signature_test.opens =
+                        _G.nvimmate_signature_test.opens + 1
+                    end,
+                    close = function() end,
+                  }
+                end
+                """#
+            _ = try await process.request(
+                "nvim_exec_lua", [.string(fixture), .array([])])
+
+            let owner = "signature-test"
+            let setup = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateSignatureAdapter.setupLua),
+                    .array([.string(owner)]),
+                ])
+            XCTAssertFalse(setup.isError)
+
+            let open = #"""
+                local window = require('blink.cmp.signature.window')
+                window.open_with_signature_help(
+                  { line = 'call(', cursor = { 1, 5 } },
+                  { signatures = { { label = 'call(value: Int)' } } })
+                return _G.nvimmate_signature_test.opens
+                """#
+            let suppressed = try await process.request(
+                "nvim_exec_lua", [.string(open), .array([])])
+            XCTAssertEqual(suppressed.result, .int(0))
+
+            let restore = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateSignatureAdapter.restoreLua),
+                    .array([.string(owner)]),
+                ])
+            XCTAssertFalse(restore.isError)
+            let restored = try await process.request(
+                "nvim_exec_lua", [
+                    .string("return _G.nvimmate_signature_test.opens"),
+                    .array([]),
+                ])
+            XCTAssertEqual(restored.result, .int(1))
+        }
+    }
+
     @MainActor private func descendants(of view: NSView) -> [NSView] {
         view.subviews + view.subviews.flatMap(descendants)
     }

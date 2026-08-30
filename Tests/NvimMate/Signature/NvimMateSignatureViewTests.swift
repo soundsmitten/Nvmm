@@ -7,14 +7,14 @@ import XCTest
 @testable import Nvmm
 
 final class NvimMateSignatureViewTests: XCTestCase {
-    func testPlacesSignatureBelowCallSiteWhenItFits() {
+    func testPrefersSignatureAboveCallSiteWhenItFits() {
         let layout = NvimMateSignaturePlacement.layout(
             anchor: CGRect(x: 100, y: 400, width: 8, height: 20),
             within: CGRect(x: 0, y: 0, width: 800, height: 600),
             itemCount: 3)
 
         XCTAssertEqual(layout, NvimMateSignatureLayout(
-            frame: CGRect(x: 90, y: 318, width: 560, height: 80),
+            frame: CGRect(x: 90, y: 422, width: 560, height: 80),
             visibleRows: 3))
     }
 
@@ -45,5 +45,22 @@ final class NvimMateSignatureViewTests: XCTestCase {
             anchor: .zero,
             within: CGRect(x: 0, y: 0, width: 100, height: 100),
             itemCount: 0))
+    }
+
+    @MainActor
+    func testLongSignatureUsesItsMeasuredContentWidth() {
+        let view = NvimMateSignatureView(frame: .zero)
+        view.setEditorFont(
+            .monospacedSystemFont(ofSize: 14, weight: .regular),
+            cellSize: CGSize(width: 10, height: 20))
+        let state = NvimMateSignatureState(
+            generation: 1,
+            items: [NvimMateSignatureItem(
+                label: String(repeating: "M", count: 120),
+                activeParameterRange: nil)],
+            activeIndex: 0, anchorOffset: nil,
+            suppressesCompletion: false, isVisible: true)
+
+        XCTAssertGreaterThan(view.metrics(fitting: state).preferredWidth, 720)
     }
 }

@@ -187,12 +187,15 @@ nonisolated enum NvimMateSignatureAdapter {
     static let setupLua = #"""
         local owner = ...
         local bridge = rawget(_G, 'nvimmate_signature_bridge')
-        if type(bridge) == 'table' and bridge.version == 2
+        if type(bridge) == 'table' and bridge.version == 3
           and bridge.attached then
           bridge.owner = type(owner) == 'string' and owner or nil
           return
         end
-        bridge = { version = 2, generation = 0, attached = false,
+        if type(bridge) == 'table' and type(bridge.restore) == 'function' then
+          pcall(bridge.restore)
+        end
+        bridge = { version = 3, generation = 0, attached = false,
                    signature_labels = nil, suppress_completion = false }
         _G.nvimmate_signature_bridge = bridge
         bridge.owner = type(owner) == 'string' and owner or nil
@@ -413,7 +416,6 @@ nonisolated enum NvimMateSignatureAdapter {
         local original_open = window.open_with_signature_help
         local original_close = window.close
         bridge.window_open = function(context, help)
-          original_open(context, help)
           publish(context, help)
         end
         bridge.window_close = function()
@@ -441,6 +443,8 @@ nonisolated enum NvimMateSignatureAdapter {
           if menu_ok and menu.open_with_items == bridge.menu_open_with_items then
             menu.open_with_items = original_menu_open
           end
+          local restore_context = bridge.context
+          local restore_help = bridge.help
           local was_suppressed = bridge.suppress_completion
           bridge.signature_labels = nil
           bridge.suppress_completion = false
@@ -451,6 +455,10 @@ nonisolated enum NvimMateSignatureAdapter {
             and list.context ~= nil and type(list.items) == 'table'
             and #list.items > 0 then
             original_menu_open(list.context, list.items)
+          end
+          if type(restore_context) == 'table'
+            and type(restore_help) == 'table' then
+            original_open(restore_context, restore_help)
           end
         end
         bridge.select = function(generation, index)

@@ -24,8 +24,10 @@ adapter may wrap that function idempotently, call the original implementation,
 and publish a bounded normalized snapshot. It may similarly wrap `close` to
 publish hide state. It must not replace Blink's trigger or source modules.
 
-Blink's own signature window remains enabled until the native surface has been
-validated live. Only redundant completion presentation is suppressed: when
+The adapter suppresses Blink's signature-window renderer while retaining
+Blink's resolved signature state and selection semantics. Disabling the
+extension restores Blink's renderer and reopens any still-active signature.
+Redundant completion presentation is also suppressed: when
 every current completion item repeats an active signature label, the adapter
 closes Blink's completion window while leaving its ranked list intact. A
 distinct value completion remains visible alongside signature help.
@@ -44,9 +46,10 @@ The first native mirror will:
    the visible generation, and clamp above or below the grid edges.
 6. Hide on Blink close, disconnect, handoff, or loss of the key window.
 
-Both native surfaces fit their width to the widest bounded item, with minimum
-and maximum cell-width caps. Documentation rendering, scrolling controls,
-animation, signature-window replacement, and external documentation
+Both native surfaces fit their width to the widest bounded item and clamp the
+result to available editor space. Signature help prefers the space above the
+call site, falling below or opposite completion when necessary. Documentation
+rendering, animation, and external documentation
 applications are deferred.
 
 Overflowing overload lists have a native overlay scroller and consume the
