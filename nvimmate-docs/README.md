@@ -5,8 +5,12 @@ NvimMate. It is deliberately separate from Nvmm's upstream-facing documentation.
 
 ## Active Work
 
+- [Native extension architecture](native-extensions.md) — keep compiled
+  NvimMate experiments outside Nvmm's editor and RPC implementation.
 - [Native completion](native-completion.md) — use Blink's completion engine
   with a NvimMate-owned AppKit presentation.
+- [Native signature help](native-signature-help.md) — project Blink's resolved
+  signature state into a native overload surface.
 
 The root Nvmm README remains unchanged unless a future change genuinely belongs
 to the upstream project.

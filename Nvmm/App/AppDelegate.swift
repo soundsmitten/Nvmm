@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let renderManager = RenderContextManager()
     private let terminationCoordinator = TerminationCoordinator()
+    private let extensionRegistry = EditorExtensionRegistry(
+        factories: CompiledEditorExtensions.factories)
     private var controlServer: ControlServer?
     private lazy var helpSearchController = HelpSearchController(
         tagsURL: NeovimBundle.helpTagsURL
@@ -115,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = WindowController(
             renderManager: renderManager,
             coordinator: terminationCoordinator,
+            extensionRegistry: extensionRegistry,
             cascadingFrom: source ?? frontmostWindow)
         terminationCoordinator.register(controller)
         return controller
@@ -396,7 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Shows the settings window, which edits the defaults in place.
     @IBAction func showSettings(_ sender: Any?) {
-        if settingsWindow == nil { settingsWindow = SettingsWindowController() }
+        if settingsWindow == nil {
+            settingsWindow = SettingsWindowController(
+                extensionRegistry: extensionRegistry)
+        }
         settingsWindow?.showWindow(sender)
     }
 

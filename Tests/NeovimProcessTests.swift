@@ -1020,14 +1020,6 @@ final class NeovimProcessTests: XCTestCase {
             XCTAssertFalse(response.isError)
             XCTAssertEqual(response.result.arrayValue,
                            [.bool(true), .bool(true), .bool(true), .bool(true)])
-
-            let api = try await process.request("nvim_get_api_info")
-            let channel = api.result.arrayValue?.first
-            let bridge = try await process.request(
-                "nvim_exec_lua",
-                [.string("return _G.nvimmate_completion_bridge.channel"),
-                 .array([])])
-            XCTAssertEqual(bridge.result, channel)
         }
     }
 
@@ -1405,4 +1397,3 @@ final class NeovimProcessTests: XCTestCase {
         }
     }
 }
-

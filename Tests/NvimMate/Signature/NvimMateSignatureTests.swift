@@ -21,7 +21,7 @@ final class NvimMateSignatureTests: XCTestCase {
     }
 
     private func event(
-        _ value: MPValue, limits: RPCResourceLimits = .production
+        _ value: MPValue, limits: NvimMateSignatureLimits = .init()
     ) -> NvimMateSignatureEvent? {
         NvimMateSignatureEvent(arguments: [value], limits: limits)
     }
@@ -70,9 +70,9 @@ final class NvimMateSignatureTests: XCTestCase {
                 item(label: "f(é)", start: 3, end: 4),
             ])))))
 
-        var limits = RPCResourceLimits.production
-        limits.maximumSignatureItems = 1
-        limits.maximumSignatureTextBytes = 4
+        var limits = NvimMateSignatureLimits()
+        limits.maximumItems = 1
+        limits.maximumTextBytes = 4
         XCTAssertNil(event(map(
             ("type", .string("show")),
             ("generation", .int(1)),

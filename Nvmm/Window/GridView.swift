@@ -408,10 +408,6 @@ final class GridView: NSView, CALayerDelegate, NSTextInputClient,
     /// The size of a single-width cell in the view's coordinate space.
     var cellSize: NSSize { backingCellSize }
 
-    /// The current cursor cell in this flipped view's coordinate space.
-    /// Native editor surfaces use it as their insertion-point anchor.
-    var insertionRect: NSRect? { insertionRect(offset: nil) }
-
     /// The insertion row anchored to an optional completion replacement
     /// offset. Invalid external offsets fall back to the authoritative cursor.
     func insertionRect(offset anchorOffset: Int?) -> NSRect? {

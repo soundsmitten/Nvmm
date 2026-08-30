@@ -7,6 +7,11 @@
 
 import Foundation
 
+nonisolated struct NvimMateSignatureLimits: Sendable {
+    var maximumItems = 64
+    var maximumTextBytes = 4_096
+}
+
 nonisolated struct NvimMateSignatureItem: Sendable, Equatable {
     var label: String
     var activeParameterRange: Range<Int>?
@@ -31,7 +36,7 @@ nonisolated enum NvimMateSignatureEvent: Sendable, Equatable {
               suppressesCompletion: Bool)
     case hide(generation: UInt64)
 
-    init?(arguments: [MPValue], limits: RPCResourceLimits) {
+    init?(arguments: [MPValue], limits: NvimMateSignatureLimits) {
         guard arguments.count == 1, case .map = arguments[0],
               let type = arguments[0].mapValue(for: "type")?.stringValue,
               let generation = Self.nonnegativeInteger(
@@ -42,7 +47,7 @@ nonisolated enum NvimMateSignatureEvent: Sendable, Equatable {
         case "show":
             guard let values = arguments[0].mapValue(for: "items")?.arrayValue,
                   !values.isEmpty,
-                  values.count <= limits.maximumSignatureItems
+                  values.count <= limits.maximumItems
             else { return nil }
 
             var items: [NvimMateSignatureItem] = []
@@ -63,7 +68,7 @@ nonisolated enum NvimMateSignatureEvent: Sendable, Equatable {
             guard active.isValid, anchor.isValid,
                   active.index.map(items.indices.contains) ?? true,
                   anchor.index.map({
-                    $0 <= limits.maximumSignatureTextBytes
+                    $0 <= limits.maximumTextBytes
                   }) ?? true
             else { return nil }
 
@@ -79,12 +84,12 @@ nonisolated enum NvimMateSignatureEvent: Sendable, Equatable {
     }
 
     private static func item(
-        _ value: MPValue, limits: RPCResourceLimits
+        _ value: MPValue, limits: NvimMateSignatureLimits
     ) -> NvimMateSignatureItem? {
         guard case .map = value,
               let label = value.mapValue(for: "label")?.stringValue,
               !label.isEmpty,
-              label.utf8.count <= limits.maximumSignatureTextBytes,
+              label.utf8.count <= limits.maximumTextBytes,
               let start = value.mapValue(for: "parameter_start")?
                 .integer?.signed,
               let end = value.mapValue(for: "parameter_end")?
@@ -161,23 +166,36 @@ nonisolated struct NvimMateSignatureModel: Sendable {
 }
 
 nonisolated enum NvimMateSignatureAdapter {
-    static let selectLua = #"""
-        local generation, index = ...
+    static let restoreLua = #"""
+        local owner = ...
         local bridge = rawget(_G, 'nvimmate_signature_bridge')
-        if type(bridge) == 'table' and type(bridge.select) == 'function' then
+        if type(bridge) == 'table' and bridge.owner == owner
+          and type(bridge.restore) == 'function' then
+          pcall(bridge.restore)
+        end
+        """#
+
+    static let selectLua = #"""
+        local owner, generation, index = ...
+        local bridge = rawget(_G, 'nvimmate_signature_bridge')
+        if type(bridge) == 'table' and bridge.owner == owner
+          and type(bridge.select) == 'function' then
           bridge.select(generation, index)
         end
         """#
 
     static let setupLua = #"""
+        local owner = ...
         local bridge = rawget(_G, 'nvimmate_signature_bridge')
         if type(bridge) == 'table' and bridge.version == 2
           and bridge.attached then
+          bridge.owner = type(owner) == 'string' and owner or nil
           return
         end
         bridge = { version = 2, generation = 0, attached = false,
                    signature_labels = nil, suppress_completion = false }
         _G.nvimmate_signature_bridge = bridge
+        bridge.owner = type(owner) == 'string' and owner or nil
 
         local ok, window = pcall(require, 'blink.cmp.signature.window')
         if not ok or type(window) ~= 'table'
@@ -255,7 +273,7 @@ nonisolated enum NvimMateSignatureAdapter {
         if menu_ok and type(menu) == 'table'
           and type(menu.open_with_items) == 'function' then
           original_menu_open = menu.open_with_items
-          menu.open_with_items = function(context, items)
+          bridge.menu_open_with_items = function(context, items)
             if completion_is_redundant(items, bridge.signature_labels) then
               publish_suppression(true)
               menu.close()
@@ -264,6 +282,7 @@ nonisolated enum NvimMateSignatureAdapter {
             publish_suppression(false)
             original_menu_open(context, items)
           end
+          menu.open_with_items = bridge.menu_open_with_items
         end
 
         local function text(value)
@@ -393,11 +412,11 @@ nonisolated enum NvimMateSignatureAdapter {
 
         local original_open = window.open_with_signature_help
         local original_close = window.close
-        window.open_with_signature_help = function(context, help)
+        bridge.window_open = function(context, help)
           original_open(context, help)
           publish(context, help)
         end
-        window.close = function()
+        bridge.window_close = function()
           original_close()
           bridge.signature_labels = nil
           bridge.suppress_completion = false
@@ -408,6 +427,31 @@ nonisolated enum NvimMateSignatureAdapter {
           vim.rpcnotify(0, 'nvimmate_signature', {
             type = 'hide', generation = bridge.generation,
           })
+        end
+        window.open_with_signature_help = bridge.window_open
+        window.close = bridge.window_close
+        bridge.restore = function()
+          bridge.attached = false
+          if window.open_with_signature_help == bridge.window_open then
+            window.open_with_signature_help = original_open
+          end
+          if window.close == bridge.window_close then
+            window.close = original_close
+          end
+          if menu_ok and menu.open_with_items == bridge.menu_open_with_items then
+            menu.open_with_items = original_menu_open
+          end
+          local was_suppressed = bridge.suppress_completion
+          bridge.signature_labels = nil
+          bridge.suppress_completion = false
+          bridge.last_show = nil
+          bridge.context = nil
+          bridge.help = nil
+          if was_suppressed and original_menu_open and list_ok
+            and list.context ~= nil and type(list.items) == 'table'
+            and #list.items > 0 then
+            original_menu_open(list.context, list.items)
+          end
         end
         bridge.select = function(generation, index)
           local help = bridge.help

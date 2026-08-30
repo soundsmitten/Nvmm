@@ -31,10 +31,6 @@ nonisolated struct RPCResourceLimits: Sendable {
     var maximumHighlightGroupMappings = 64
     var maximumGuifontBytes = 4_096
     var maximumLineSpacePixels = 20
-    var maximumCompletionItems = 200
-    var maximumCompletionTextBytes = 4_096
-    var maximumSignatureItems = 64
-    var maximumSignatureTextBytes = 4_096
 
     static let production = RPCResourceLimits()
 }

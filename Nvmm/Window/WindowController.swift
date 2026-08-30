@@ -119,9 +119,9 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private let scrollerController = ScrollerController()
     private var scroller: NSScroller { scrollerController.view }
     private let progressIndicator = ProgressIndicator(frame: .zero)
-    private let completionMenu = NvimMateCompletionMenuView(frame: .zero)
-    private let signatureHelp = NvimMateSignatureView(frame: .zero)
     private var renderManager: RenderContextManager!
+    private var extensionRegistry: EditorExtensionRegistry!
+    private var extensionHost: EditorExtensionHost?
     // The Neovim this window drives. Readable by the File menu actions, which
     // live in an extension; nil before `start()` and after the window closes.
     private(set) var process: NeovimProcess?
@@ -141,8 +141,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private var progressTask: Task<Void, Never>?
     private var recentFileTask: Task<Void, Never>?
     private var bellTask: Task<Void, Never>?
-    private var completionTask: Task<Void, Never>?
-    private var signatureTask: Task<Void, Never>?
     private var settingsTask: Task<Void, Never>?
     private var frameSaveTask: Task<Void, Never>?
 
@@ -155,13 +153,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
     /// True only when Nvmm can guarantee Neovim shares its filesystem.
     private var documentPathsAreLocal = true
-
-    // Blink remains authoritative for ranking and selection. The anchor is
-    // captured per generation so selection previews cannot move the menu.
-    private var nativeCompletionState = NvimMateCompletionState.hidden
-    private var nativeCompletionAnchorRect: NSRect?
-    private var nativeSignatureState = NvimMateSignatureState.hidden
-    private var nativeSignatureAnchorRect: NSRect?
 
     // The ordered channel from main-actor input handlers to the process actor.
     private let commands: AsyncStream<NvimCommand>
@@ -358,6 +349,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
     convenience init(renderManager: RenderContextManager,
                      coordinator: TerminationCoordinator,
+                     extensionRegistry: EditorExtensionRegistry,
                      cascadingFrom source: WindowController? = nil) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
@@ -370,6 +362,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         window.titlebarAppearsTransparent = Settings.titlebarAppearsTransparent
         self.init(window: window)
         self.renderManager = renderManager
+        self.extensionRegistry = extensionRegistry
         self.coordinator = coordinator
         self.cascadeSource = source
         window.delegate = self
@@ -485,9 +478,9 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             descriptor: descriptor, size: defaultFontSize,
             scaleFactor: screen.backingScaleFactor)
         gridView.setFont(font)
-        updateNativeSurfaceTypography()
 
         installGridView(in: window)
+        installExtensionHost(in: window)
         window.animationBehavior = .none
         window.resizeIncrements = gridView.cellSize
         window.initialFirstResponder = gridView
@@ -507,18 +500,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         }
         gridView.sendFeedkeys = { [weak self] keys in
             self?.enqueue(.feedkeys(keys))
-        }
-        completionMenu.onSelect = { [weak self] generation, index in
-            self?.enqueue(.completionSelect(
-                generation: generation, index: index))
-        }
-        completionMenu.onAccept = { [weak self] generation, index in
-            self?.enqueue(.completionAccept(
-                generation: generation, index: index))
-        }
-        signatureHelp.onSelect = { [weak self] generation, index in
-            self?.enqueue(.signatureSelect(
-                generation: generation, index: index))
         }
         gridView.sendUndoRedo = { [weak self] action, reply in
             guard let self else {
@@ -550,8 +531,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         contentView.addSubview(scroller)
         contentView.addSubview(gridView)
         contentView.addSubview(progressIndicator)
-        contentView.addSubview(completionMenu)
-        contentView.addSubview(signatureHelp)
 
         isScrollbarVisible = Settings.verticalScrollbar
         scroller.isHidden = !isScrollbarVisible
@@ -603,6 +582,19 @@ final class WindowController: NSWindowController, NSWindowDelegate,
                 equalToConstant: ProgressIndicator.thickness),
         ])
         contentView.layoutSubtreeIfNeeded()
+    }
+
+    private func installExtensionHost(in window: NSWindow) {
+        guard let contentView = window.contentView else { return }
+        let overlays = EditorOverlayHost(
+            containerView: contentView,
+            gridView: gridView,
+            font: { [weak self] in self?.currentPanelFont() },
+            isActive: { [weak self] in self?.window?.isKeyWindow == true })
+        extensionHost = EditorExtensionHost(
+            registry: extensionRegistry,
+            overlays: overlays,
+            orderedAction: { [weak self] command in self?.enqueue(command) })
     }
 
     // MARK: - Window geometry
@@ -875,18 +867,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             }
         }
 
-        completionTask = Task { [weak self] in
-            for await state in process.completionStates {
-                self?.applyNativeCompletion(state)
-            }
-        }
-
-        signatureTask = Task { [weak self] in
-            for await state in process.signatureStates {
-                self?.applyNativeSignature(state)
-            }
-        }
-
         bellTask = Task { [weak self] in
             for await bell in process.bells {
                 switch bell {
@@ -975,6 +955,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             let address = await process.serverAddress()
 
             guard let self else { return }
+            self.extensionHost?.attach(to: process)
             self.isReady = true
             // The connection is up, so a later drop is a real disconnect, not a
             // handoff that failed to connect.
@@ -990,8 +971,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
                     linespace: grid.linespace)
                 self.applyBackground(grid.defaultBackground)
                 self.gridView.setGrid(grid)
-                self.layoutNativeCompletion()
-                self.layoutNativeSignature()
+                self.extensionHost?.editorDidUpdate()
                 self.scrollerController.update(
                     topline: grid.viewport.topline,
                     botline: grid.viewport.botline,
@@ -1048,14 +1028,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         // in. The per-process stream tasks are rebuilt by `startNeovim`.
         documentStateTask?.cancel()
         recentFileTask?.cancel()
-        completionTask?.cancel()
-        signatureTask?.cancel()
-        nativeCompletionState = .hidden
-        nativeCompletionAnchorRect = nil
-        completionMenu.apply(.hidden, maximumVisibleRows: 1)
-        nativeSignatureState = .hidden
-        nativeSignatureAnchorRect = nil
-        signatureHelp.apply(.hidden, maximumVisibleRows: 1)
+        extensionHost?.detach()
         // The new session has no tasks of its own yet, so nothing carries over.
         progressTask?.cancel()
         progressHoldTask?.cancel()
@@ -1427,103 +1400,6 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         progressIndicator.setVisible(true)
     }
 
-    /// Mirrors Blink's latest ranked list into the plain native checkpoint.
-    /// Blink remains authoritative and its own menu is still enabled.
-    private func applyNativeCompletion(_ state: NvimMateCompletionState) {
-        let beginsGeneration = state.isVisible
-            && state.generation != nativeCompletionState.generation
-        if beginsGeneration {
-            nativeCompletionAnchorRect = gridView.insertionRect(
-                offset: state.anchorOffset)
-        }
-        nativeCompletionState = state
-        guard state.isVisible, !state.items.isEmpty else {
-            nativeCompletionAnchorRect = nil
-            completionMenu.apply(state, maximumVisibleRows: 1)
-            layoutNativeSignature()
-            return
-        }
-        layoutNativeCompletion()
-        layoutNativeSignature()
-    }
-
-    private func layoutNativeCompletion() {
-        guard nativeCompletionState.isVisible,
-              !nativeCompletionState.items.isEmpty,
-              !nativeSignatureState.suppressesCompletion,
-              window?.isKeyWindow == true,
-              let contentView = window?.contentView,
-              let insertionRect = nativeCompletionAnchorRect else {
-            completionMenu.isHidden = true
-            return
-        }
-
-        let caret = contentView.convert(insertionRect, from: gridView)
-        let container = contentView.convert(gridView.bounds, from: gridView)
-        let metrics = completionMenu.metrics(fitting: nativeCompletionState)
-        guard let layout = NvimMateCompletionMenuPlacement.layout(
-            caret: caret, within: container,
-            itemCount: nativeCompletionState.items.count,
-            metrics: metrics),
-              layout.frame.width > 0, layout.frame.height > 0 else {
-            completionMenu.isHidden = true
-            return
-        }
-
-        completionMenu.frame = layout.frame
-        completionMenu.apply(
-            nativeCompletionState,
-            maximumVisibleRows: layout.visibleRows)
-    }
-
-    private func applyNativeSignature(_ state: NvimMateSignatureState) {
-        let updatesAnchor = state.isVisible
-            && (!nativeSignatureState.isVisible
-                || state.anchorOffset != nativeSignatureState.anchorOffset)
-        if updatesAnchor {
-            nativeSignatureAnchorRect = gridView.insertionRect(
-                offset: state.anchorOffset)
-        }
-        nativeSignatureState = state
-        layoutNativeCompletion()
-        guard state.isVisible, !state.items.isEmpty else {
-            nativeSignatureAnchorRect = nil
-            signatureHelp.apply(state, maximumVisibleRows: 1)
-            return
-        }
-        layoutNativeSignature()
-    }
-
-    private func layoutNativeSignature() {
-        guard nativeSignatureState.isVisible,
-              !nativeSignatureState.items.isEmpty,
-              window?.isKeyWindow == true,
-              let contentView = window?.contentView,
-              let insertionRect = nativeSignatureAnchorRect else {
-            signatureHelp.isHidden = true
-            return
-        }
-
-        let anchor = contentView.convert(insertionRect, from: gridView)
-        let container = contentView.convert(gridView.bounds, from: gridView)
-        let avoidFrame = completionMenu.isHidden ? nil : completionMenu.frame
-        let metrics = signatureHelp.metrics(fitting: nativeSignatureState)
-        guard let layout = NvimMateSignaturePlacement.layout(
-            anchor: anchor, within: container,
-            itemCount: nativeSignatureState.items.count,
-            metrics: metrics,
-            avoiding: avoidFrame),
-              layout.frame.width > 0, layout.frame.height > 0 else {
-            signatureHelp.isHidden = true
-            return
-        }
-
-        signatureHelp.frame = layout.frame
-        signatureHelp.apply(
-            nativeSignatureState,
-            maximumVisibleRows: layout.visibleRows)
-    }
-
     /// Scrolls the window so `line` (one-based) is its top line, in response to
     /// the scrollbar being dragged or clicked.
     private func scrollToLine(_ line: Int) {
@@ -1690,21 +1566,13 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     /// from the new cell size.
     private func setFont(_ font: FontFamily) {
         gridView.setFont(font, lineSpace: currentLinespace)
-        updateNativeSurfaceTypography()
-        layoutNativeCompletion()
-        layoutNativeSignature()
+        extensionHost?.editorDidUpdate()
         let cell = gridView.cellSize
         window?.resizeIncrements = cell
         gridMinWidthConstraint?.constant = cell.width * CGFloat(minGridColumns)
         gridMinHeightConstraint?.constant = cell.height * CGFloat(minGridRows)
         resizeWindow(in: window?.screen)
         saveFrame()
-    }
-
-    private func updateNativeSurfaceTypography() {
-        guard let font = currentPanelFont() else { return }
-        completionMenu.setEditorFont(font, cellSize: gridView.cellSize)
-        signatureHelp.setEditorFont(font, cellSize: gridView.cellSize)
     }
 
     /// Returns the zoom result, or nil when it crosses the inclusive 6–72
@@ -1743,8 +1611,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     // grid to the largest whole-cell grid that fits. `resizeIncrements` keeps the
     // drag advancing in whole cells so the grid stays in step with the drawable.
     func windowDidResize(_ notification: Notification) {
-        layoutNativeCompletion()
-        layoutNativeSignature()
+        extensionHost?.editorDidUpdate()
         // A scrollbar animation resizes the window around a grid that is being
         // held at its current size, so there is nothing to forward.
         guard isReady, !isTogglingScrollbar else { return }
@@ -1795,8 +1662,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         enqueue(.focus(true))
         window?.makeFirstResponder(gridView)
         gridView.setActive()
-        layoutNativeCompletion()
-        layoutNativeSignature()
+        extensionHost?.editorDidUpdate()
     }
 
     func windowDidBecomeMain(_ notification: Notification) {
@@ -1806,8 +1672,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     func windowDidResignKey(_ notification: Notification) {
         enqueue(.focus(false))
         gridView.setInactive()
-        completionMenu.isHidden = true
-        signatureHelp.isHidden = true
+        extensionHost?.editorDidUpdate()
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -1835,15 +1700,19 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         cliResponseChannel = nil
         saveFrame()
         coordinator?.deregister(self)
+        // Let extensions enqueue provider restoration before closing the
+        // ordered input stream. The stream is drained below before transport
+        // disconnect, which matters when this window borrowed its server.
+        extensionHost?.invalidate()
+        extensionHost = nil
         commandsContinuation.finish()
         renderTask?.cancel()
-        inputTask?.cancel()
+        let inputTask = inputTask
+        self.inputTask = nil
         documentStateTask?.cancel()
         progressTask?.cancel()
         recentFileTask?.cancel()
         bellTask?.cancel()
-        completionTask?.cancel()
-        signatureTask?.cancel()
         progressHoldTask?.cancel()
         settingsTask?.cancel()
         frameSaveTask?.cancel()
@@ -1851,6 +1720,9 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         hiddenWindowBackstopTask?.cancel()
         // Close the transport so this window's Neovim does not outlive it.
         let process = self.process
-        Task { await process?.disconnect() }
+        Task {
+            await inputTask?.value
+            await process?.disconnect()
+        }
     }
 }

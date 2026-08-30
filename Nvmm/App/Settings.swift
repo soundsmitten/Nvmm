@@ -144,6 +144,10 @@ final class SettingsWindowController: NSWindowController {
     private var pendingFontThicknessTask: Task<Void, Never>?
 
     convenience init() {
+        self.init(extensionRegistry: EditorExtensionRegistry(factories: []))
+    }
+
+    convenience init(extensionRegistry: EditorExtensionRegistry) {
         let behaviorLabel = NSTextField(labelWithString:
             String(localized: "Behavior:"))
         let windowLabel = NSTextField(labelWithString:
@@ -222,6 +226,13 @@ final class SettingsWindowController: NSWindowController {
                                       [empty, ligaturesNote],
                                       [thicknessLabel, thickness],
                                       [cursorTrailLabel, cursorTrail]])
+        if !extensionRegistry.factories.isEmpty {
+            let label = NSTextField(labelWithString:
+                String(localized: "Extensions:"))
+            let extensions = EditorExtensionSettingsView(
+                registry: extensionRegistry)
+            grid.addRow(with: [label, extensions])
+        }
         grid.translatesAutoresizingMaskIntoConstraints = false
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing

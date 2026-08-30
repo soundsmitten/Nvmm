@@ -23,7 +23,7 @@ final class NvimMateCompletionTests: XCTestCase {
     }
 
     private func event(_ value: MPValue,
-                       limits: RPCResourceLimits = .production) ->
+                       limits: NvimMateCompletionLimits = .init()) ->
         NvimMateCompletionEvent? {
         NvimMateCompletionEvent(arguments: [value], limits: limits)
     }
@@ -51,9 +51,9 @@ final class NvimMateCompletionTests: XCTestCase {
     }
 
     func testRejectsOversizedListAndText() {
-        var limits = RPCResourceLimits.production
-        limits.maximumCompletionItems = 1
-        limits.maximumCompletionTextBytes = 4
+        var limits = NvimMateCompletionLimits()
+        limits.maximumItems = 1
+        limits.maximumTextBytes = 4
 
         XCTAssertNil(event(map(
             ("type", .string("show")),
@@ -72,7 +72,7 @@ final class NvimMateCompletionTests: XCTestCase {
 
     func testRejectsMalformedEnvelopeAndSelection() {
         XCTAssertNil(NvimMateCompletionEvent(
-            arguments: [], limits: .production))
+            arguments: [], limits: .init()))
         XCTAssertNil(event(map(
             ("type", .string("select")),
             ("generation", .int(2)),

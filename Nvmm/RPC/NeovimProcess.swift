@@ -190,8 +190,6 @@ actor NeovimProcess {
     private var unpacker: MessagePackUnpacker
     private var streamedRedrawGrid: Grid?
     private var activeReverseRequests = 0
-    private var completionModel = NvimMateCompletionModel()
-    private var signatureModel = NvimMateSignatureModel()
 
     private let standardErrorHandler: StandardErrorCapture.Handler
     private let inbound: AsyncStream<Inbound>
@@ -231,17 +229,10 @@ actor NeovimProcess {
     nonisolated let recentFilePaths: AsyncStream<String>
     private let recentFilePathsContinuation: AsyncStream<String>.Continuation
 
-    /// Blink's latest complete ranked-list state. The adapter is optional; an
-    /// absent or incompatible Blink installation simply leaves this stream
-    /// quiet. Finishes on disconnect.
-    nonisolated let completionStates: AsyncStream<NvimMateCompletionState>
-    private let completionStatesContinuation:
-        AsyncStream<NvimMateCompletionState>.Continuation
-
-    /// Blink's latest resolved signature-help state. Finishes on disconnect.
-    nonisolated let signatureStates: AsyncStream<NvimMateSignatureState>
-    private let signatureStatesContinuation:
-        AsyncStream<NvimMateSignatureState>.Continuation
+    /// Custom notifications not consumed by Nvmm's built-in UI protocol.
+    nonisolated let customNotifications: AsyncStream<RPCNotification>
+    private let customNotificationsContinuation:
+        AsyncStream<RPCNotification>.Continuation
 
     init(
         limits: RPCResourceLimits = .production,
@@ -284,17 +275,10 @@ actor NeovimProcess {
         recentFilePaths = recentFilesPair.stream
         recentFilePathsContinuation = recentFilesPair.continuation
 
-        let completionPair = AsyncStream.makeStream(
-            of: NvimMateCompletionState.self,
-            bufferingPolicy: .bufferingNewest(1))
-        completionStates = completionPair.stream
-        completionStatesContinuation = completionPair.continuation
-
-        let signaturePair = AsyncStream.makeStream(
-            of: NvimMateSignatureState.self,
-            bufferingPolicy: .bufferingNewest(1))
-        signatureStates = signaturePair.stream
-        signatureStatesContinuation = signaturePair.continuation
+        let customNotificationsPair = AsyncStream.makeStream(
+            of: RPCNotification.self, bufferingPolicy: .bufferingNewest(8))
+        customNotifications = customNotificationsPair.stream
+        customNotificationsContinuation = customNotificationsPair.continuation
     }
 
     // MARK: Connecting
@@ -575,18 +559,8 @@ actor NeovimProcess {
             // accounted for, and it takes the cursor along, which is what
             // dragging a scrollbar is expected to do.
             notify("nvim_command", [.string("normal! \(line)Gzt")])
-        case .completionSelect(let generation, let index):
-            performNvimMateAction(
-                NvimMateCompletionAdapter.selectLua,
-                generation: generation, index: index)
-        case .completionAccept(let generation, let index):
-            performNvimMateAction(
-                NvimMateCompletionAdapter.acceptLua,
-                generation: generation, index: index)
-        case .signatureSelect(let generation, let index):
-            performNvimMateAction(
-                NvimMateSignatureAdapter.selectLua,
-                generation: generation, index: index)
+        case .rpcNotification(let method, let arguments):
+            notify(method, arguments)
         case .quit(let force):
             // `quitall`/`quitall!` end every window. The app checks for unsaved
             // buffers and confirms with the user before a non-forced quit, so
@@ -596,16 +570,6 @@ actor NeovimProcess {
             notify("nvim_command",
                    [.string(force ? "silent! quitall!" : "silent! quitall")])
         }
-    }
-
-    private func performNvimMateAction(
-        _ lua: String, generation: UInt64, index: Int
-    ) {
-        guard index >= 0 else { return }
-        notify("nvim_exec_lua", [
-            .string(lua),
-            .array([.int(MPInteger(generation)), .int(MPInteger(index))]),
-        ])
     }
 
     /// Streams a paste through result-bearing requests. Keeping each request
@@ -834,22 +798,6 @@ actor NeovimProcess {
         guard let method = message[1].stringValue,
               let arguments = message[2].arrayValue else { return }
 
-        if method == "nvimmate_completion",
-           let event = NvimMateCompletionEvent(
-            arguments: arguments, limits: limits),
-           let state = completionModel.apply(event) {
-            completionStatesContinuation.yield(state)
-            return
-        }
-
-        if method == "nvimmate_signature",
-           let event = NvimMateSignatureEvent(
-            arguments: arguments, limits: limits),
-           let state = signatureModel.apply(event) {
-            signatureStatesContinuation.yield(state)
-            return
-        }
-
         // An attached UI absorbs the notification channels it supports.
         if let ui {
             switch method {
@@ -904,7 +852,8 @@ actor NeovimProcess {
                 break
             }
         }
-        // Other notifications are not part of Nvmm's UI protocol.
+        customNotificationsContinuation.yield(
+            RPCNotification(method: method, arguments: arguments))
     }
 
     private func handleRequest(_ message: [MPValue]) {
@@ -976,19 +925,12 @@ actor NeovimProcess {
             continuation.resume(throwing: RPCError.transport(error))
         }
 
-        if let state = completionModel.invalidate() {
-            completionStatesContinuation.yield(state)
-        }
-        if let state = signatureModel.invalidate() {
-            signatureStatesContinuation.yield(state)
-        }
+        customNotificationsContinuation.finish()
         gridsContinuation.finish()
         bellsContinuation.finish()
         documentStatesContinuation.finish()
         progressUpdatesContinuation.finish()
         recentFilePathsContinuation.finish()
-        completionStatesContinuation.finish()
-        signatureStatesContinuation.finish()
         inboundContinuation.finish()
         io = nil
     }
@@ -1075,16 +1017,6 @@ extension NeovimProcess {
 
         let (validation, capabilities) = validateAPIMetadata(api.result, requested: options)
         guard validation.status == .success else { return validation }
-        let rpcChannel: MPValue
-        if let channel = api.result.arrayValue?.first?.integer,
-           channel.signed > 0 {
-            rpcChannel = .int(channel)
-        } else {
-            // API metadata validation intentionally concerns capabilities. If
-            // its advisory channel id is absent, the native bridge still works
-            // but omits its borrowed-server liveness restoration check.
-            rpcChannel = .null
-        }
 
         let clientOutcome = await requestWaiting(
             "nvim_set_client_info", clientInfoArguments(), until: deadline)
@@ -1145,25 +1077,6 @@ extension NeovimProcess {
                   !response.isError else {
                 return attachFailure(outcome, operation)
             }
-        }
-
-        // NvimMate's Blink bridge is opportunistic: completion must continue
-        // through Blink's own menu if Blink is absent or its internal v1 seam
-        // changes. Do not turn an adapter failure into a failed UI attachment.
-        let completionOutcome = await requestWaiting(
-            "nvim_exec_lua",
-            [.string(NvimMateCompletionAdapter.setupLua), .array([rpcChannel])],
-            until: deadline)
-        if case .response(let response) = completionOutcome, response.isError {
-            Log.rpc.error("NvimMate completion setup was rejected by Neovim")
-        }
-
-        let signatureOutcome = await requestWaiting(
-            "nvim_exec_lua",
-            [.string(NvimMateSignatureAdapter.setupLua), .array([])],
-            until: deadline)
-        if case .response(let response) = signatureOutcome, response.isError {
-            Log.rpc.error("NvimMate signature setup was rejected by Neovim")
         }
 
         var result = validation

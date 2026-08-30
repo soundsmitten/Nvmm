@@ -160,13 +160,14 @@ payload, and broadcasts show, selection, and hide events. Once attached, it
 replaces Blink's menu-rendering boundary while retaining the original functions
 for fail-closed restoration.
 
-`NeovimProcess` defensively decodes those events into a generation-checked,
-newest-only stream of complete completion state. `WindowController` observes
-that stream, invalidates it during a handoff, and presents a native AppKit
-surface. The adapter publishes a bounded display-cell offset from Blink's
-replacement start; the grid translates it relative to its authoritative cursor.
-The menu captures that anchor once per list generation so Blink's auto-insert
-selection previews cannot move it.
+The compiled `BlinkCompletionExtension` installs the adapter, subscribes only
+to its custom RPC methods, defensively decodes those events, and reduces them
+into generation-checked completion and signature state. Nvmm's RPC actor and
+window controller contain no Blink event names or models. The adapter publishes
+a bounded display-cell offset from Blink's replacement start; the generic
+extension geometry seam translates it relative to the authoritative grid
+cursor. The menu captures that anchor once per list generation so Blink's
+auto-insert selection previews cannot move it.
 
 The mirror draws at most ten rows in one content view over a native visual-effect
 backdrop. It uses the editor's active font and cell metrics, reserves a compact
@@ -186,6 +187,12 @@ ranking, selection, acceptance, cancellation, and buffer edits. If the adapter
 cannot attach, Blink's renderer remains unchanged. If its RPC channel
 disappears from a borrowed Neovim, the next completion restores Blink's
 renderer before it opens the fallback menu.
+
+Disabling the extension in Settings fully tears down its per-window session and
+restores both completion and signature wrappers in reverse installation order.
+Blink then resumes its ordinary visual UI without changing the user's terminal
+configuration. See [Native extensions](native-extensions.md) for the host
+boundary and the abstractions deliberately deferred.
 
 Overflowing native lists use a small overlay scroller and consume scroll-wheel
 events only over the panel. Scrolling changes the visible viewport without

@@ -7,6 +7,11 @@
 
 import Foundation
 
+nonisolated struct NvimMateCompletionLimits: Sendable {
+    var maximumItems = 200
+    var maximumTextBytes = 4_096
+}
+
 nonisolated struct NvimMateCompletionItem: Sendable, Equatable {
     var label: String
     var labelDetail: String
@@ -35,7 +40,7 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
     case select(generation: UInt64, selectedIndex: Int?)
     case hide(generation: UInt64)
 
-    init?(arguments: [MPValue], limits: RPCResourceLimits) {
+    init?(arguments: [MPValue], limits: NvimMateCompletionLimits) {
         guard arguments.count == 1, case .map = arguments[0],
               let type = arguments[0].mapValue(for: "type")?.stringValue,
               let generation = Self.generation(
@@ -45,7 +50,7 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
         switch type {
         case "show":
             guard let values = arguments[0].mapValue(for: "items")?.arrayValue,
-                  values.count <= limits.maximumCompletionItems
+                  values.count <= limits.maximumItems
             else { return nil }
 
             var items: [NvimMateCompletionItem] = []
@@ -64,7 +69,7 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
                 anchorValue.map(Self.selection) ?? (true, nil)
             guard selection.isValid, anchor.isValid,
                   anchor.index.map({
-                    $0 <= limits.maximumCompletionTextBytes
+                    $0 <= limits.maximumTextBytes
                   }) ?? true else { return nil }
             self = .show(generation: generation, items: items,
                          selectedIndex: selection.index,
@@ -98,7 +103,7 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
     }
 
     private static func item(_ value: MPValue,
-                             limits: RPCResourceLimits) -> NvimMateCompletionItem? {
+                             limits: NvimMateCompletionLimits) -> NvimMateCompletionItem? {
         guard case .map = value,
               let label = boundedString(value, key: "label", limits: limits),
               let labelDetail = boundedString(
@@ -124,10 +129,10 @@ nonisolated enum NvimMateCompletionEvent: Sendable, Equatable {
     }
 
     private static func boundedString(
-        _ value: MPValue, key: MPValue, limits: RPCResourceLimits
+        _ value: MPValue, key: MPValue, limits: NvimMateCompletionLimits
     ) -> String? {
         guard let string = value.mapValue(for: key)?.stringValue,
-              string.utf8.count <= limits.maximumCompletionTextBytes
+              string.utf8.count <= limits.maximumTextBytes
         else { return nil }
         return string
     }
@@ -177,24 +182,35 @@ nonisolated struct NvimMateCompletionModel: Sendable {
 }
 
 nonisolated enum NvimMateCompletionAdapter {
-    static let selectLua = #"""
-        local generation, index = ...
+    static let restoreLua = #"""
+        local owner = ...
         local bridge = rawget(_G, 'nvimmate_completion_bridge')
-        if type(bridge) == 'table' and type(bridge.select) == 'function' then
+        if type(bridge) == 'table' and bridge.owner == owner
+          and type(bridge.restore) == 'function' then
+          pcall(bridge.restore)
+        end
+        """#
+
+    static let selectLua = #"""
+        local owner, generation, index = ...
+        local bridge = rawget(_G, 'nvimmate_completion_bridge')
+        if type(bridge) == 'table' and bridge.owner == owner
+          and type(bridge.select) == 'function' then
           bridge.select(generation, index)
         end
         """#
 
     static let acceptLua = #"""
-        local generation, index = ...
+        local owner, generation, index = ...
         local bridge = rawget(_G, 'nvimmate_completion_bridge')
-        if type(bridge) == 'table' and type(bridge.accept) == 'function' then
+        if type(bridge) == 'table' and bridge.owner == owner
+          and type(bridge.accept) == 'function' then
           bridge.accept(generation, index)
         end
         """#
 
     static let setupLua = #"""
-        local channel = ...
+        local channel, owner = ...
         local bridge = rawget(_G, 'nvimmate_completion_bridge')
         if type(bridge) == 'table' and bridge.version ~= 2
           and type(bridge.restore) == 'function' then
@@ -207,6 +223,7 @@ nonisolated enum NvimMateCompletionAdapter {
         end
         bridge.channel = type(channel) == 'number' and channel > 0
           and math.floor(channel) or nil
+        bridge.owner = type(owner) == 'string' and owner or nil
 
         local max_items = 200
         local max_text_bytes = 4096
