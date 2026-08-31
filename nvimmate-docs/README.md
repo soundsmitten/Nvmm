@@ -11,6 +11,8 @@ NvimMate. It is deliberately separate from Nvmm's upstream-facing documentation.
   with a NvimMate-owned AppKit presentation.
 - [Native signature help](native-signature-help.md) — project Blink's resolved
   signature state into a native overload surface.
+- [Native hover](native-hover.md) — render resolved Neovim LSP hover Markdown
+  in a native AppKit documentation surface.
 
 The root Nvmm README remains unchanged unless a future change genuinely belongs
 to the upstream project.

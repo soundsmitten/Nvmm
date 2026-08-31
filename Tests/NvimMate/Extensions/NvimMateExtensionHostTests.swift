@@ -251,6 +251,64 @@ final class NvimMateExtensionHostTests: XCTestCase {
         }
     }
 
+    func testHoverAdapterInterceptsOnlyResolvedHoverPreview() async throws {
+        try await withNvim { process in
+            let fixture = #"""
+                _G.nvimmate_hover_test = { opens = 0 }
+                vim.lsp.util.open_floating_preview = function()
+                  _G.nvimmate_hover_test.opens =
+                    _G.nvimmate_hover_test.opens + 1
+                  return 1, 1
+                end
+                """#
+            _ = try await process.request(
+                "nvim_exec_lua", [.string(fixture), .array([])])
+
+            let owner = "hover-test"
+            let setup = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateHoverAdapter.setupLua),
+                    .array([.string(owner)]),
+                ])
+            XCTAssertFalse(setup.isError)
+
+            let preview = #"""
+                vim.lsp.util.open_floating_preview(
+                  { '# Symbol', '', '**Useful** documentation.' },
+                  'markdown', { focus_id = 'textDocument/hover' })
+                local hover = _G.nvimmate_hover_bridge.last
+                local generation = _G.nvimmate_hover_bridge.generation
+                vim.lsp.util.open_floating_preview(
+                  { 'signature' }, 'markdown',
+                  { focus_id = 'textDocument/signatureHelp' })
+                return {
+                  _G.nvimmate_hover_test.opens,
+                  generation,
+                  hover.contents[1],
+                  _G.nvimmate_hover_bridge.visible,
+                }
+                """#
+            let intercepted = try await process.request(
+                "nvim_exec_lua", [.string(preview), .array([])])
+            XCTAssertEqual(intercepted.result.arrayValue, [
+                .int(2), .int(1), .string("# Symbol"), .bool(true),
+            ])
+
+            let restore = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateHoverAdapter.restoreLua),
+                    .array([.string(owner)]),
+                ])
+            XCTAssertFalse(restore.isError)
+            let restored = try await process.request(
+                "nvim_exec_lua", [
+                    .string("return _G.nvimmate_hover_test.opens"),
+                    .array([]),
+                ])
+            XCTAssertEqual(restored.result, .int(3))
+        }
+    }
+
     @MainActor private func descendants(of view: NSView) -> [NSView] {
         view.subviews + view.subviews.flatMap(descendants)
     }

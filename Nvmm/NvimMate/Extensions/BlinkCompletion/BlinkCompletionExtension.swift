@@ -22,12 +22,6 @@ import os
     }
 }
 
-@MainActor enum CompiledEditorExtensions {
-    static var factories: [any EditorExtensionFactory] {
-        [BlinkCompletionExtension()]
-    }
-}
-
 @MainActor private final class BlinkCompletionSession: EditorExtensionSession {
     private struct SetupError: Error {
         let name: String
