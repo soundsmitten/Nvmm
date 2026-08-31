@@ -15,6 +15,8 @@ NvimMate. It is deliberately separate from Nvmm's upstream-facing documentation.
   in a native AppKit documentation surface.
 - [Native status bar](native-status-bar.md) — project structured Neovim state
   into reserved bottom-window chrome.
+- [Native which-key](native-whichkey.md) — present which-key.nvim's resolved
+  mapping tree in a native AppKit popup.
 
 The root Nvmm README remains unchanged unless a future change genuinely belongs
 to the upstream project.
