@@ -9,6 +9,7 @@ import Foundation
 
 @MainActor enum CompiledEditorExtensions {
     static var factories: [any EditorExtensionFactory] {
-        [BlinkCompletionExtension(), NativeHoverExtension()]
+        [BlinkCompletionExtension(), NativeHoverExtension(),
+         NativeStatusBarExtension()]
     }
 }

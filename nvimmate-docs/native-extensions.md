@@ -11,7 +11,11 @@ explicitly. This is an internal modularity boundary, not a dynamic plugin SDK.
 The app owns one `EditorExtensionRegistry` and gives each editor window an
 `EditorExtensionHost`. A registered factory describes the extension and makes
 one session per attached Neovim UI. Settings reads the same registry and stores
-one enabled flag per extension.
+one enabled flag per extension. A factory may also contribute its own settings
+view, indented beneath its enabled toggle, for extension-specific preferences.
+A shared Interface Size preference offers Compact, Automatic, and Comfortable
+native presentation densities; changing it notifies live sessions without
+restarting their Neovim integrations.
 
 The generic host surface is intentionally small:
 
@@ -19,7 +23,13 @@ The generic host surface is intentionally small:
 - exact-name subscriptions to custom Neovim RPC notifications;
 - arbitrary RPC requests for installation and inspection;
 - ordered notifications for user actions that must not race editor input;
-- mount and unmount of AppKit overlays;
+- mount and unmount of AppKit overlays at one of two stacking levels: `chrome`,
+  for reserved window furniture such as per-split status bars, and `panel`,
+  which always renders above `chrome` so hover, completion, and signature
+  surfaces can never be covered by a newly mounted chrome view;
+- one exclusive bottom accessory slot that reserves window chrome height from
+  the editor grid and releases it on unmount;
+- the current shared native interface size; and
 - editor bounds, font, cell size, active-window state, and cursor-relative
   cell anchors.
 

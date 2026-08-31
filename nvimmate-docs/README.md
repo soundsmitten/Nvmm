@@ -13,6 +13,8 @@ NvimMate. It is deliberately separate from Nvmm's upstream-facing documentation.
   signature state into a native overload surface.
 - [Native hover](native-hover.md) — render resolved Neovim LSP hover Markdown
   in a native AppKit documentation surface.
+- [Native status bar](native-status-bar.md) — project structured Neovim state
+  into reserved bottom-window chrome.
 
 The root Nvmm README remains unchanged unless a future change genuinely belongs
 to the upstream project.

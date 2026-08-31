@@ -253,6 +253,9 @@ final class WindowController: NSWindowController, NSWindowDelegate,
     private var gridMinWidthConstraint: NSLayoutConstraint!
     private var gridMinHeightConstraint: NSLayoutConstraint!
     private var gridTrailingConstraint: NSLayoutConstraint!
+    private var gridBottomConstraint: NSLayoutConstraint!
+    private var scrollerBottomConstraint: NSLayoutConstraint!
+    private var extensionBottomInset: CGFloat = 0
 
     // Pins the grid view's width for the duration of the scrollbar animation,
     // so the window resizes around the grid rather than the grid reflowing.
@@ -543,6 +546,8 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             greaterThanOrEqualToConstant: cell.height * CGFloat(minGridRows))
         gridTrailingConstraint = contentView.trailingAnchor.constraint(
             equalTo: gridView.trailingAnchor, constant: trailingInset)
+        gridBottomConstraint = gridView.bottomAnchor.constraint(
+            equalTo: contentView.bottomAnchor)
 
         var scrollerBottomOffset = 0.0
         if #available(macOS 26.0, *) {
@@ -550,10 +555,13 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             // corner radius on macOS 26+ windows.
             scrollerBottomOffset = -8.0
         }
+        scrollerBottomConstraint = scroller.bottomAnchor.constraint(
+            equalTo: contentView.bottomAnchor,
+            constant: scrollerBottomOffset)
 
         NSLayoutConstraint.activate([
             gridView.topAnchor.constraint(equalTo: safeArea.topAnchor),
-            gridView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            gridBottomConstraint,
             gridView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor,
                                               constant: gridMargin),
             gridTrailingConstraint,
@@ -564,8 +572,7 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             // trailing edge: it takes the margin's place rather than sitting
             // inside it.
             scroller.topAnchor.constraint(equalTo: safeArea.topAnchor),
-            scroller.bottomAnchor.constraint(equalTo: contentView.bottomAnchor,
-                                             constant: scrollerBottomOffset),
+            scrollerBottomConstraint,
             scroller.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             scroller.widthAnchor.constraint(
                 equalToConstant: ScrollerController.width),
@@ -591,9 +598,15 @@ final class WindowController: NSWindowController, NSWindowDelegate,
             gridView: gridView,
             font: { [weak self] in self?.currentPanelFont() },
             isActive: { [weak self] in self?.window?.isKeyWindow == true })
+        let accessories = EditorAccessoryHost(
+            containerView: contentView,
+            bottomInset: { [weak self] height in
+                self?.setExtensionBottomInset(height)
+            })
         extensionHost = EditorExtensionHost(
             registry: extensionRegistry,
             overlays: overlays,
+            accessories: accessories,
             orderedAction: { [weak self] command in self?.enqueue(command) })
     }
 
@@ -607,11 +620,31 @@ final class WindowController: NSWindowController, NSWindowDelegate,
 
     /// The insets between the window frame and the grid view: the leading and
     /// trailing margins horizontally, the safe area (title bar) vertically.
-    private var gridInsets: (horizontal: CGFloat, top: CGFloat) {
+    private var gridInsets: (
+        horizontal: CGFloat, top: CGFloat, bottom: CGFloat
+    ) {
         // The trailing inset is read from the setting, not from the constraint,
         // which holds an intermediate value while the scrollbar animates.
         (gridMargin + trailingInset,
-         window?.contentView?.safeAreaInsets.top ?? 0)
+         window?.contentView?.safeAreaInsets.top ?? 0,
+         extensionBottomInset)
+    }
+
+    private func setExtensionBottomInset(_ height: CGFloat) {
+        let height = max(0, height)
+        guard height != extensionBottomInset else { return }
+        extensionBottomInset = height
+        gridBottomConstraint?.constant = -height
+        var scrollerOffset: CGFloat = 0
+        if #available(macOS 26.0, *) { scrollerOffset = -8 }
+        scrollerBottomConstraint?.constant = -height + scrollerOffset
+        window?.contentView?.layoutSubtreeIfNeeded()
+        if window?.styleMask.contains(.fullScreen) == true {
+            resizeGridToFitWindow()
+        } else {
+            resizeWindow(in: window?.screen)
+        }
+        extensionHost?.editorDidUpdate()
     }
 
     /// Sizes the window so its grid view is `lastGridSize` cells, clamping the
@@ -623,13 +656,14 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         guard let window, let screen else { return }
         let cell = gridView.cellSize
         let visible = screen.visibleFrame
-        let (horizontalInsets, topInset) = gridInsets
+        let (horizontalInsets, topInset, bottomInset) = gridInsets
         var frame = window.frame
 
         // Height: clamp the grid to the screen, then keep the top edge fixed.
-        let maxRows = floor((visible.height - topInset) / cell.height)
+        let maxRows = floor(
+            (visible.height - topInset - bottomInset) / cell.height)
         let rows = min(maxRows, CGFloat(lastGridSize.height))
-        let height = cell.height * rows + topInset
+        let height = cell.height * rows + topInset + bottomInset
         frame.origin.y = max(visible.origin.y,
                              frame.origin.y + frame.height - height)
         frame.size.height = height
@@ -1653,9 +1687,10 @@ final class WindowController: NSWindowController, NSWindowDelegate,
         let desired = gridView.desiredFrameSize
         guard desired.width > 0, desired.height > 0,
               gridView.frame.size != desired else { return }
-        let (horizontalInsets, topInset) = gridInsets
+        let (horizontalInsets, topInset, bottomInset) = gridInsets
         window.setContentSize(NSSize(width: desired.width + horizontalInsets,
-                                     height: desired.height + topInset))
+                                     height: desired.height + topInset
+                                        + bottomInset))
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

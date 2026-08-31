@@ -18,6 +18,13 @@ nonisolated struct EditorExtensionDescriptor: Sendable, Equatable {
 @MainActor protocol EditorExtensionFactory {
     var descriptor: EditorExtensionDescriptor { get }
     func makeSession(context: EditorExtensionContext) -> any EditorExtensionSession
+    func makeSettingsView(settingsDidChange: @escaping () -> Void) -> NSView?
+}
+
+extension EditorExtensionFactory {
+    func makeSettingsView(settingsDidChange: @escaping () -> Void) -> NSView? {
+        nil
+    }
 }
 
 @MainActor protocol EditorExtensionSession: AnyObject {
@@ -35,6 +42,11 @@ nonisolated enum EditorAnchor: Sendable, Equatable {
     case cellsBeforeCursor(Int)
 }
 
+nonisolated enum EditorOverlayLevel: Sendable {
+    case chrome
+    case panel
+}
+
 @MainActor struct EditorSurfaceSnapshot {
     let editorBounds: CGRect
     let cellSize: CGSize
@@ -43,9 +55,15 @@ nonisolated enum EditorAnchor: Sendable, Equatable {
 }
 
 @MainActor final class EditorOverlayHost {
+    private struct MountedView {
+        weak var view: NSView?
+        let level: EditorOverlayLevel
+    }
+
     private weak var containerView: NSView?
     private let snapshotProvider: () -> EditorSurfaceSnapshot?
     private let anchorProvider: (EditorAnchor) -> CGRect?
+    private var mountedViews: [MountedView] = []
 
     init(containerView: NSView,
          snapshot: @escaping () -> EditorSurfaceSnapshot?,
@@ -92,13 +110,77 @@ nonisolated enum EditorAnchor: Sendable, Equatable {
         anchorProvider(anchor)
     }
 
-    func mount(_ view: NSView) {
+    func mount(_ view: NSView, level: EditorOverlayLevel = .panel) {
         guard view.superview == nil else { return }
-        containerView?.addSubview(view)
+        mountedViews.removeAll { $0.view == nil }
+        guard let containerView else { return }
+        switch level {
+        case .chrome:
+            let panel = mountedViews.first {
+                $0.level == .panel && $0.view?.superview === containerView
+            }?.view
+            if let panel {
+                containerView.addSubview(
+                    view, positioned: .below, relativeTo: panel)
+            } else {
+                containerView.addSubview(view)
+            }
+        case .panel:
+            containerView.addSubview(view)
+        }
+        mountedViews.append(MountedView(view: view, level: level))
     }
 
     func unmount(_ view: NSView) {
+        mountedViews.removeAll { $0.view == nil || $0.view === view }
         view.removeFromSuperview()
+    }
+}
+
+@MainActor final class EditorAccessoryHost {
+    private weak var containerView: NSView?
+    private weak var bottomView: NSView?
+    private let bottomInset: (CGFloat) -> Void
+    private var bottomConstraints: [NSLayoutConstraint] = []
+
+    init(containerView: NSView?, bottomInset: @escaping (CGFloat) -> Void) {
+        self.containerView = containerView
+        self.bottomInset = bottomInset
+    }
+
+    @discardableResult
+    func mountBottom(_ view: NSView, height: CGFloat) -> Bool {
+        guard height > 0,
+              bottomView == nil || bottomView === view,
+              let containerView else { return false }
+        if bottomView == nil {
+            bottomView = view
+            view.translatesAutoresizingMaskIntoConstraints = false
+            containerView.addSubview(view)
+            bottomConstraints = [
+                view.leadingAnchor.constraint(
+                    equalTo: containerView.leadingAnchor),
+                view.trailingAnchor.constraint(
+                    equalTo: containerView.trailingAnchor),
+                view.bottomAnchor.constraint(
+                    equalTo: containerView.bottomAnchor),
+                view.heightAnchor.constraint(equalToConstant: height),
+            ]
+            NSLayoutConstraint.activate(bottomConstraints)
+        } else {
+            bottomConstraints.last?.constant = height
+        }
+        bottomInset(height)
+        return true
+    }
+
+    func unmountBottom(_ view: NSView) {
+        guard bottomView === view else { return }
+        NSLayoutConstraint.deactivate(bottomConstraints)
+        bottomConstraints.removeAll()
+        view.removeFromSuperview()
+        bottomView = nil
+        bottomInset(0)
     }
 }
 
@@ -193,10 +275,27 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
 @MainActor struct EditorExtensionContext {
     let neovim: ExtensionNeovimClient
     let overlays: EditorOverlayHost
+    let accessories: EditorAccessoryHost
+    let interfaceSize: () -> EditorExtensionInterfaceSize
+}
+
+nonisolated enum EditorExtensionInterfaceSize: String, CaseIterable, Sendable {
+    case compact
+    case automatic
+    case comfortable
+
+    var title: String {
+        switch self {
+        case .compact: String(localized: "Compact")
+        case .automatic: String(localized: "Automatic")
+        case .comfortable: String(localized: "Comfortable")
+        }
+    }
 }
 
 @MainActor final class EditorExtensionRegistry {
     private static let defaultsPrefix = "NVExtension."
+    static let interfaceSizeDefaultsKey = "NVExtensionInterfaceSize"
 
     let factories: [any EditorExtensionFactory]
     private var observers: [UUID: () -> Void] = [:]
@@ -219,6 +318,25 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
         for observer in observers.values { observer() }
     }
 
+    var interfaceSize: EditorExtensionInterfaceSize {
+        guard let rawValue = UserDefaults.standard.string(
+            forKey: Self.interfaceSizeDefaultsKey),
+              let value = EditorExtensionInterfaceSize(rawValue: rawValue)
+        else { return .automatic }
+        return value
+    }
+
+    func setInterfaceSize(_ interfaceSize: EditorExtensionInterfaceSize) {
+        guard interfaceSize != self.interfaceSize else { return }
+        UserDefaults.standard.set(
+            interfaceSize.rawValue, forKey: Self.interfaceSizeDefaultsKey)
+        for observer in observers.values { observer() }
+    }
+
+    func settingsDidChange() {
+        for observer in observers.values { observer() }
+    }
+
     func observe(_ observer: @escaping () -> Void) -> UUID {
         let id = UUID()
         observers[id] = observer
@@ -237,6 +355,7 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
 @MainActor final class EditorExtensionHost {
     private let registry: EditorExtensionRegistry
     private let overlays: EditorOverlayHost
+    private let accessories: EditorAccessoryHost
     private let orderedAction: (NvimCommand) -> Void
     private var process: NeovimProcess?
     private var notifications: ExtensionNotificationRouter?
@@ -246,12 +365,15 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
 
     init(registry: EditorExtensionRegistry,
          overlays: EditorOverlayHost,
+         accessories: EditorAccessoryHost? = nil,
          orderedAction: @escaping (NvimCommand) -> Void) {
         self.registry = registry
         self.overlays = overlays
+        self.accessories = accessories ?? EditorAccessoryHost(
+            containerView: nil, bottomInset: { _ in })
         self.orderedAction = orderedAction
         registryObserver = registry.observe { [weak self] in
-            self?.reconcile()
+            self?.registryDidUpdate()
         }
     }
 
@@ -284,6 +406,11 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
         sessions.values.forEach { $0.editorDidUpdate() }
     }
 
+    private func registryDidUpdate() {
+        reconcile()
+        editorDidUpdate()
+    }
+
     private func reconcile() {
         guard let process, let notifications else {
             detach()
@@ -298,7 +425,11 @@ nonisolated struct NeovimExtensionNotificationSubscription: Sendable {
                     process: process, notifications: notifications,
                     orderedAction: orderedAction)
                 let session = factory.makeSession(context: EditorExtensionContext(
-                    neovim: client, overlays: overlays))
+                    neovim: client, overlays: overlays,
+                    accessories: accessories,
+                    interfaceSize: { [weak registry] in
+                        registry?.interfaceSize ?? .automatic
+                    }))
                 sessions[descriptor.id] = session
                 startTasks[descriptor.id] = Task { [weak self, weak session] in
                     do {

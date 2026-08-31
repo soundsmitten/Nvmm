@@ -114,6 +114,121 @@ final class NvimMateExtensionHostTests: XCTestCase {
         XCTAssertFalse(registry.isEnabled(factory.descriptor))
     }
 
+    @MainActor
+    func testSettingsChangesInterfaceSize() throws {
+        let defaults = UserDefaults.standard
+        let key = EditorExtensionRegistry.interfaceSizeDefaultsKey
+        let saved = defaults.object(forKey: key)
+        defaults.removeObject(forKey: key)
+        defer {
+            if let saved {
+                defaults.set(saved, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+
+        let registry = EditorExtensionRegistry(factories: [Factory()])
+        var updates = 0
+        let observer = registry.observe { updates += 1 }
+        defer { registry.removeObserver(observer) }
+        let controller = SettingsWindowController(extensionRegistry: registry)
+        let contentView = try XCTUnwrap(controller.window?.contentView)
+        let size = try XCTUnwrap(descendants(of: contentView)
+            .compactMap { $0 as? NSPopUpButton }
+            .first { $0.identifier?.rawValue == "extensionInterfaceSize" })
+
+        XCTAssertEqual(registry.interfaceSize, .automatic)
+        XCTAssertEqual(size.titleOfSelectedItem, "Automatic")
+        size.selectItem(withTitle: "Comfortable")
+        let target = try XCTUnwrap(size.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(size.action), with: size)
+
+        XCTAssertEqual(registry.interfaceSize, .comfortable)
+        XCTAssertEqual(updates, 1)
+    }
+
+    @MainActor
+    func testSettingsChangesNativeStatusBarScope() throws {
+        let defaults = UserDefaults.standard
+        let key = NvimMateStatusBarPreferences.scopeDefaultsKey
+        let saved = defaults.object(forKey: key)
+        defaults.removeObject(forKey: key)
+        defer {
+            if let saved {
+                defaults.set(saved, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+
+        let registry = EditorExtensionRegistry(
+            factories: [NativeStatusBarExtension()])
+        var updates = 0
+        let observer = registry.observe { updates += 1 }
+        defer { registry.removeObserver(observer) }
+        let controller = SettingsWindowController(extensionRegistry: registry)
+        let contentView = try XCTUnwrap(controller.window?.contentView)
+        let scope = try XCTUnwrap(descendants(of: contentView)
+            .compactMap { $0 as? NSPopUpButton }
+            .first { $0.identifier?.rawValue == "nativeStatusBarScope" })
+
+        XCTAssertEqual(NvimMateStatusBarPreferences.scope, .eachSplit)
+        XCTAssertEqual(scope.titleOfSelectedItem, "Each Split")
+        scope.selectItem(withTitle: "Active Window")
+        let target = try XCTUnwrap(scope.target as? NSObject)
+        _ = target.perform(try XCTUnwrap(scope.action), with: scope)
+
+        XCTAssertEqual(NvimMateStatusBarPreferences.scope, .activeWindow)
+        XCTAssertEqual(updates, 1)
+    }
+
+    @MainActor
+    func testBottomAccessoryReservesAndReleasesWindowChrome() {
+        let container = NSView()
+        var insets: [CGFloat] = []
+        let accessories = EditorAccessoryHost(
+            containerView: container,
+            bottomInset: { insets.append($0) })
+        let status = NSView()
+        let competing = NSView()
+
+        XCTAssertTrue(accessories.mountBottom(status, height: 28))
+        XCTAssertTrue(status.superview === container)
+        XCTAssertFalse(accessories.mountBottom(competing, height: 20))
+        XCTAssertTrue(accessories.mountBottom(status, height: 30))
+        accessories.unmountBottom(status)
+
+        XCTAssertNil(status.superview)
+        XCTAssertEqual(insets, [28, 30, 0])
+    }
+
+    @MainActor
+    func testChromeOverlaysRemainBehindNativePanels() throws {
+        let container = NSView()
+        let overlays = EditorOverlayHost(
+            containerView: container, snapshot: { nil }, anchor: { _ in nil })
+        let hover = NSView()
+        let status = NSView()
+        let completion = NSView()
+
+        overlays.mount(hover)
+        overlays.mount(status, level: .chrome)
+        overlays.mount(completion)
+
+        let statusIndex = try XCTUnwrap(container.subviews.firstIndex {
+            $0 === status
+        })
+        let hoverIndex = try XCTUnwrap(container.subviews.firstIndex {
+            $0 === hover
+        })
+        let completionIndex = try XCTUnwrap(container.subviews.firstIndex {
+            $0 === completion
+        })
+        XCTAssertLessThan(statusIndex, hoverIndex)
+        XCTAssertLessThan(statusIndex, completionIndex)
+    }
+
     func testExtensionNotificationsAreFilteredByExactMethod() async throws {
         try await withNvim { process in
             let (router, subscription) = await MainActor.run {
@@ -306,6 +421,69 @@ final class NvimMateExtensionHostTests: XCTestCase {
                     .array([]),
                 ])
             XCTAssertEqual(restored.result, .int(3))
+        }
+    }
+
+    func testStatusBarAdapterPublishesStructuredEditorState() async throws {
+        try await withNvim { process in
+            let owner = "statusbar-test"
+            let originalStatusline = "original-statusline"
+            _ = try await process.request("nvim_set_option_value", [
+                .string("statusline"), .string(originalStatusline),
+                .map([(.string("win"), .int(0)),
+                      (.string("scope"), .string("local"))]),
+            ])
+            let setup = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateStatusBarAdapter.setupLua),
+                    .array([.string(owner), .string("each_split")]),
+                ])
+            XCTAssertFalse(setup.isError)
+
+            let inspect = #"""
+                vim.api.nvim_buf_set_name(0, '/tmp/MainView.swift')
+                vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+                  'first', 'second', 'third',
+                })
+                vim.api.nvim_win_set_cursor(0, { 2, 3 })
+                _G.nvimmate_statusbar_bridge.publish()
+                local value = _G.nvimmate_statusbar_bridge.last
+                local window = value.windows[1]
+                return {
+                  window.file_name, window.modified, window.line,
+                  window.column, window.line_count, window.current,
+                  window.row >= 0, window.screen_column >= 0, window.width > 0,
+                  vim.o.laststatus, vim.wo.statusline,
+                  _G.nvimmate_statusbar_bridge.attached,
+                }
+                """#
+            let state = try await process.request(
+                "nvim_exec_lua", [.string(inspect), .array([])])
+            XCTAssertEqual(state.result.arrayValue, [
+                .string("MainView.swift"), .bool(true), .int(2), .int(4),
+                .int(3), .bool(true), .bool(true), .bool(true), .bool(true),
+                .int(2), .string(" "), .bool(true),
+            ])
+
+            let restore = try await process.request(
+                "nvim_exec_lua", [
+                    .string(NvimMateStatusBarAdapter.restoreLua),
+                    .array([.string(owner)]),
+                ])
+            XCTAssertFalse(restore.isError)
+            let attached = try await process.request(
+                "nvim_exec_lua", [
+                    .string("return _G.nvimmate_statusbar_bridge.attached"),
+                    .array([]),
+                ])
+            XCTAssertEqual(attached.result, .bool(false))
+            let restored = try await process.request(
+                "nvim_get_option_value", [
+                    .string("statusline"),
+                    .map([(.string("win"), .int(0)),
+                          (.string("scope"), .string("local"))]),
+                ])
+            XCTAssertEqual(restored.result, .string(originalStatusline))
         }
     }
 
