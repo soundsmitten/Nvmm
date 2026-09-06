@@ -3,6 +3,18 @@
 This directory contains product decisions and implementation plans specific to
 NvimMate. It is deliberately separate from Nvmm's upstream-facing documentation.
 
+## Local Build
+
+Run `Scripts/build_nvimmate.sh` for Release, or
+`Scripts/build_nvimmate.sh Debug`. Stage Neovim using
+`Scripts/download_nvim.sh v0.12.5` first if needed.
+
+The app is written to `build/nvimmate/<configuration>/NvimMate.app`.
+This only changes the bundle filename and display name; the existing icon,
+bundle identifier, preferences, CLI identity, and hardcoded Nvmm labels remain.
+It is not yet an independent app identity for running alongside Nvmm.
+The script does not install or launch the app.
+
 ## Active Work
 
 - [Native extension architecture](native-extensions.md) — keep compiled
