@@ -3,10 +3,10 @@
 //  Shaders.metal
 //
 //  The grid render pipelines. Each frame draws, in order: cell backgrounds,
-//  procedural cell graphics, glyphs, line decorations, the cursor, and an
-//  optional cursor smear. Each pass draws four-vertex triangle strips. Vertex
-//  data describes rectangles as an origin plus a size; a vertex offset selects
-//  one of the four corners.
+//  the block cursor, procedural cell graphics, glyphs, line decorations, other
+//  cursor shapes, and an optional cursor smear. Each pass draws four-vertex
+//  triangle strips. Vertex data describes rectangles as an origin plus a size;
+//  a vertex offset selects one of the four corners.
 //
 
 #include <metal_stdlib>
@@ -84,8 +84,11 @@ struct cell_graphic_rasterizer_data {
     float2 cell_size [[flat]];
     float4 color [[flat]];
     float4 background_color [[flat]];
+    float4 cursor_color [[flat]];
+    float4 cursor_background_color [[flat]];
     float box_line_width [[flat]];
     uint32_t kind;
+    uint32_t flags [[flat]];
 };
 
 struct cursor_smear_rasterizer_data {
@@ -117,14 +120,25 @@ constant float cursor_smear_saturation = 1.8;
 
 // Per-shape corner nudges that carve a thin bar out of a full cell rect. Row 0
 // is a left vertical bar, row 1 a bottom horizontal bar, row 2 a top horizontal
-// bar, and row 3 a right vertical bar.
-// Drawing all four produces a block outline.
-constant float2 cursor_transforms[4][4] = {
+// bar, row 3 a right vertical bar, and row 4 the complete rect. Drawing the
+// first four produces a block outline.
+constant float2 cursor_transforms[5][4] = {
     {{ 0,  0}, { 0,  0}, { 1,  0}, { 1,  0}},
     {{ 0, -1}, { 0,  0}, { 0, -1}, { 0,  0}},
     {{ 0,  0}, { 0,  1}, { 0,  0}, { 0,  1}},
     {{-1,  0}, {-1,  0}, { 0,  0}, { 0,  0}},
+    {{ 0,  0}, { 0,  0}, { 0,  0}, { 0,  0}},
 };
+
+static float4 cursor_pixel_rect(constant uniform_data &uniforms) {
+    float2 origin =
+        float2(uniforms.cursor_position.xy) * uniforms.cell_pixel_size;
+    origin.y += uniforms.cursor_top;
+    float2 size = float2(
+        uniforms.cell_pixel_size.x * float(uniforms.cursor_cell_width),
+        uniforms.cursor_height);
+    return float4(origin, size);
+}
 
 vertex grid_rasterizer_data
 background_render(uint vertex_id [[vertex_id]],
@@ -148,18 +162,16 @@ background_render(uint vertex_id [[vertex_id]],
 ///   1. A bottom horizontal bar.
 ///   2. A top horizontal bar.
 ///   3. A right vertical bar.
+///   4. A complete block.
 /// Draw all four instances to make a block outline.
 vertex grid_rasterizer_data
 cursor_render(uint vertex_id [[vertex_id]],
               uint instance_id [[instance_id]],
               constant uniform_data &uniforms [[buffer(0)]]) {
     // The cursor cell size in pixels, accounting for a double-width cell.
-    float2 cell_pixel_size = uniforms.cell_pixel_size;
-    cell_pixel_size.x *= uniforms.cursor_cell_width;
-
-    // The cursor cell's top-left corner in pixel coordinates.
-    float2 cell_position =
-        float2(uniforms.cursor_position.xy) * uniforms.cell_pixel_size;
+    float4 cursor_rect = cursor_pixel_rect(uniforms);
+    float2 cell_position = cursor_rect.xy;
+    float2 cell_pixel_size = cursor_rect.zw;
 
     // This vertex in pixel coordinates.
     float2 cell_vertex = cell_position + (cell_pixel_size * transforms[vertex_id]);
@@ -334,8 +346,12 @@ cell_graphic_render(uint vertex_id [[vertex_id]],
     data.cell_size = cell_size;
     data.color = load_color(graphic.color);
     data.background_color = load_color(graphic.background_color);
+    data.cursor_color = load_color(graphic.cursor_color);
+    data.cursor_background_color =
+        load_color(graphic.cursor_background_color);
     data.box_line_width = float(uniforms.box_line_width);
     data.kind = graphic.kind;
+    data.flags = graphic.flags;
     return data;
 }
 
@@ -384,11 +400,9 @@ static float xray_coverage(constant uniform_data &uniforms,
         return is_xray ? 0.0 : 1.0;
     }
 
-    float2 origin = float2(uniforms.cursor_position.xy) * uniforms.cell_pixel_size;
-    float2 size = uniforms.cell_pixel_size
-        * float2(float(uniforms.cursor_cell_width), 1.0);
-    bool inside = all(pixel_position >= origin)
-        && all(pixel_position < origin + size);
+    float4 cursor_rect = cursor_pixel_rect(uniforms);
+    bool inside = all(pixel_position >= cursor_rect.xy)
+        && all(pixel_position < cursor_rect.xy + cursor_rect.zw);
 
     return inside == is_xray ? 1.0 : 0.0;
 }
@@ -420,6 +434,10 @@ static bool inside_rect(float2 point, float left, float top,
                         float right, float bottom) {
     return point.x >= left && point.x < right &&
            point.y >= top && point.y < bottom;
+}
+
+static float block_boundary(float length, uint32_t eighth) {
+    return floor(length * float(eighth) / 8.0 + 0.5);
 }
 
 static uint32_t box_stroke(uint32_t kind, uint32_t shift) {
@@ -609,9 +627,130 @@ static float arc_distance(float2 point, float2 size, float line_width,
     return distance;
 }
 
-fragment float4 cell_graphic_fill(cell_graphic_rasterizer_data in [[stage_in]]) {
+static float cross_product(float2 a, float2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+static float triangle_coverage(float2 point, float2 a, float2 b, float2 c) {
+    float direction = cross_product(b - a, c - a) < 0.0 ? -1.0 : 1.0;
+    float ab = direction * cross_product(b - a, point - a) / length(b - a);
+    float bc = direction * cross_product(c - b, point - b) / length(c - b);
+    float ca = direction * cross_product(a - c, point - c) / length(a - c);
+    return smoothstep(-0.5, 0.5, min(ab, min(bc, ca)));
+}
+
+static float quadrilateral_coverage(float2 point, float2 a, float2 b,
+                                    float2 c, float2 d) {
+    float direction = cross_product(b - a, c - a) < 0.0 ? -1.0 : 1.0;
+    float ab = direction * cross_product(b - a, point - a) / length(b - a);
+    float bc = direction * cross_product(c - b, point - b) / length(c - b);
+    float cd = direction * cross_product(d - c, point - c) / length(d - c);
+    float da = direction * cross_product(a - d, point - d) / length(a - d);
+    return smoothstep(-0.5, 0.5, min(min(ab, bc), min(cd, da)));
+}
+
+static float segment_distance(float2 point, float2 a, float2 b) {
+    float2 segment = b - a;
+    float projection = clamp(dot(point - a, segment) /
+                             dot(segment, segment), 0.0, 1.0);
+    return length(point - (a + projection * segment));
+}
+
+// Signed distance near an ellipse. Dividing its implicit equation by the
+// gradient produces pixel distances at the boundary, where coverage changes.
+static float ellipse_distance(float2 point, float2 radius) {
+    float2 normalized = point / radius;
+    float implicit = dot(normalized, normalized) - 1.0;
+    float2 gradient = 2.0 * point / (radius * radius);
+    return implicit / max(length(gradient), 0.0001);
+}
+
+static float powerline_coverage(float2 point, float2 size,
+                                float line_width, uint32_t kind) {
+    uint32_t shape = kind & CELL_GRAPHIC_POWERLINE_SHAPE_MASK;
+    bool mirror = (kind & CELL_GRAPHIC_POWERLINE_MIRROR) != 0;
+    if (mirror) point.x = size.x - point.x;
+
+    float width = size.x;
+    float height = size.y;
+    float middle = height * 0.5;
+
+    if (shape == CELL_GRAPHIC_POWERLINE_WEDGE) {
+        return triangle_coverage(point, float2(0), float2(width, middle),
+                                 float2(0, height));
+    }
+
+    if (shape == CELL_GRAPHIC_POWERLINE_CHEVRON) {
+        float distance = min(
+            segment_distance(point, float2(0), float2(width, middle)),
+            segment_distance(point, float2(width, middle),
+                             float2(0, height)));
+        float half_width = line_width * 0.5;
+        return 1.0 - smoothstep(half_width - 0.5,
+                                half_width + 0.5, distance);
+    }
+
+    if (shape == CELL_GRAPHIC_POWERLINE_ROUNDED_FILLED ||
+        shape == CELL_GRAPHIC_POWERLINE_ROUNDED_OUTLINE) {
+        bool outline = shape == CELL_GRAPHIC_POWERLINE_ROUNDED_OUTLINE;
+        float half_width = line_width * 0.5;
+        float inset = outline ? half_width : 0.0;
+        float2 radius = max(float2(width, middle) - inset, float2(0.5));
+        float distance = ellipse_distance(
+            float2(point.x, point.y - middle), radius);
+        if (!outline) {
+            return 1.0 - smoothstep(-0.5, 0.5, distance);
+        }
+        return 1.0 - smoothstep(half_width - 0.5,
+                                half_width + 0.5, abs(distance));
+    }
+
+    if (shape == CELL_GRAPHIC_POWERLINE_CORNER_TOP ||
+        shape == CELL_GRAPHIC_POWERLINE_CORNER_BOTTOM) {
+        bool bottom = shape == CELL_GRAPHIC_POWERLINE_CORNER_BOTTOM;
+        float2 a = bottom ? float2(0, height) : float2(0);
+        float2 b = bottom ? float2(0) : float2(width, 0);
+        float2 c = bottom ? float2(width, height) : float2(0, height);
+        return triangle_coverage(point, a, b, c);
+    }
+
+    if (shape == CELL_GRAPHIC_POWERLINE_TRAPEZOID) {
+        float half_gap = min(line_width, middle * 0.5);
+        float inner_x = width / 3.0;
+        float top = middle - half_gap;
+        float bottom = middle + half_gap;
+        float coverage = quadrilateral_coverage(
+            point, float2(0), float2(width, 0), float2(inner_x, top),
+            float2(0, top));
+        return max(coverage, quadrilateral_coverage(
+            point, float2(0, bottom), float2(inner_x, bottom),
+            float2(width, height), float2(0, height)));
+    }
+
+    if (shape == CELL_GRAPHIC_POWERLINE_TRIANGLES) {
+        return max(triangle_coverage(
+                       point, float2(0), float2(width, 0), float2(0, middle)),
+                   triangle_coverage(
+                       point, float2(0, middle), float2(width, height),
+                       float2(0, height)));
+    }
+
+    return 0.0;
+}
+
+fragment float4 cell_graphic_fill(
+        cell_graphic_rasterizer_data in [[stage_in]],
+        constant uniform_data &uniforms [[buffer(0)]]) {
+    float4 cursor_rect = cursor_pixel_rect(uniforms);
+    bool recolor = (in.flags & CELL_GRAPHIC_FLAG_CURSOR) != 0 &&
+        all(in.position.xy >= cursor_rect.xy) &&
+        all(in.position.xy < cursor_rect.xy + cursor_rect.zw);
+    float4 color = recolor ? in.cursor_color : in.color;
+    float4 background_color = recolor
+        ? in.cursor_background_color : in.background_color;
+
     if (in.kind == CELL_GRAPHIC_FULL_BLOCK) {
-        return float4(in.color.rgb, 1.0);
+        return float4(color.rgb, 1.0);
     }
 
     if (in.kind == CELL_GRAPHIC_DARK_SHADE ||
@@ -619,7 +758,7 @@ fragment float4 cell_graphic_fill(cell_graphic_rasterizer_data in [[stage_in]]) 
         in.kind == CELL_GRAPHIC_LIGHT_SHADE) {
         float coverage = in.kind == CELL_GRAPHIC_DARK_SHADE ? 0.57
                        : in.kind == CELL_GRAPHIC_MEDIUM_SHADE ? 0.26 : 0.08;
-        return float4(mix(in.background_color.rgb, in.color.rgb, coverage), 1.0);
+        return float4(mix(background_color.rgb, color.rgb, coverage), 1.0);
     }
 
     float2 local = in.position.xy - in.cell_position;
@@ -628,11 +767,48 @@ fragment float4 cell_graphic_fill(cell_graphic_rasterizer_data in [[stage_in]]) 
     float light_width = in.box_line_width;
     uint32_t family = in.kind & CELL_GRAPHIC_FAMILY_MASK;
 
+    if (family == CELL_GRAPHIC_POWERLINE) {
+        float alpha = powerline_coverage(local, in.cell_size, light_width,
+                                         in.kind);
+        if (alpha <= 0.0) discard_fragment();
+        return float4(color.rgb, alpha);
+    }
+
+    if (family == CELL_GRAPHIC_BLOCK_RECT) {
+        float left = block_boundary(
+            width, (in.kind >> CELL_GRAPHIC_BLOCK_LEFT_SHIFT)
+                   & CELL_GRAPHIC_BLOCK_BOUNDARY_MASK);
+        float top = block_boundary(
+            height, (in.kind >> CELL_GRAPHIC_BLOCK_TOP_SHIFT)
+                    & CELL_GRAPHIC_BLOCK_BOUNDARY_MASK);
+        float right = block_boundary(
+            width, (in.kind >> CELL_GRAPHIC_BLOCK_RIGHT_SHIFT)
+                   & CELL_GRAPHIC_BLOCK_BOUNDARY_MASK);
+        float bottom = block_boundary(
+            height, (in.kind >> CELL_GRAPHIC_BLOCK_BOTTOM_SHIFT)
+                    & CELL_GRAPHIC_BLOCK_BOUNDARY_MASK);
+        if (!inside_rect(local, left, top, right, bottom)) {
+            discard_fragment();
+        }
+        return float4(color.rgb, 1.0);
+    }
+
+    if (family == CELL_GRAPHIC_BLOCK_QUADRANTS) {
+        float middle_x = block_boundary(width, 4u);
+        float middle_y = block_boundary(height, 4u);
+        uint32_t quadrant = local.y < middle_y ? 0u : 2u;
+        quadrant += local.x < middle_x ? 0u : 1u;
+        if ((in.kind & (1u << quadrant)) == 0) {
+            discard_fragment();
+        }
+        return float4(color.rgb, 1.0);
+    }
+
     if (family == CELL_GRAPHIC_BOX_SEGMENTS) {
         if (!box_segments_contain(local, in.cell_size, light_width, in.kind)) {
             discard_fragment();
         }
-        return float4(in.color.rgb, 1.0);
+        return float4(color.rgb, 1.0);
     }
 
     if (family == CELL_GRAPHIC_BOX_DASHED) {
@@ -653,7 +829,7 @@ fragment float4 cell_graphic_fill(cell_graphic_rasterizer_data in [[stage_in]]) 
             phase < half_gap || phase >= period - half_gap) {
             discard_fragment();
         }
-        return float4(in.color.rgb, 1.0);
+        return float4(color.rgb, 1.0);
     }
 
     float distance = 0.0;
@@ -677,7 +853,7 @@ fragment float4 cell_graphic_fill(cell_graphic_rasterizer_data in [[stage_in]]) 
     float alpha = 1.0 - smoothstep(half_width - 0.5,
                                    half_width + 0.5, distance);
     if (alpha <= 0.0) discard_fragment();
-    return float4(in.color.rgb, alpha);
+    return float4(color.rgb, alpha);
 }
 
 struct cursor_quad {

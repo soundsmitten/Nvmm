@@ -42,6 +42,10 @@ typedef struct {
     /// The thickness in pixels of the cursor's bar and outline shapes.
     uint32_t cursor_line_width;
 
+    /// The cursor height and its inset from the top of a line, in pixels.
+    uint32_t cursor_height;
+    uint32_t cursor_top;
+
     /// The cursor cell width in cells (1 or 2).
     uint32_t cursor_cell_width;
 
@@ -100,6 +104,9 @@ typedef struct {
 #define CELL_GRAPHIC_BOX_SEGMENTS 0x10000000u
 #define CELL_GRAPHIC_BOX_DASHED 0x20000000u
 #define CELL_GRAPHIC_BOX_ARC 0x30000000u
+#define CELL_GRAPHIC_BLOCK_RECT 0x40000000u
+#define CELL_GRAPHIC_BLOCK_QUADRANTS 0x50000000u
+#define CELL_GRAPHIC_POWERLINE 0x60000000u
 
 /// Two-bit box stroke styles.
 #define CELL_GRAPHIC_STROKE_NONE 0u
@@ -125,6 +132,32 @@ typedef struct {
 #define CELL_GRAPHIC_ARC_UP_LEFT 2u
 #define CELL_GRAPHIC_ARC_UP_RIGHT 3u
 
+/// Block-rectangle boundaries, in eighths of the cell.
+#define CELL_GRAPHIC_BLOCK_LEFT_SHIFT 0u
+#define CELL_GRAPHIC_BLOCK_TOP_SHIFT 4u
+#define CELL_GRAPHIC_BLOCK_RIGHT_SHIFT 8u
+#define CELL_GRAPHIC_BLOCK_BOTTOM_SHIFT 12u
+#define CELL_GRAPHIC_BLOCK_BOUNDARY_MASK 0xFu
+
+/// Filled quadrants in a block-quadrant payload.
+#define CELL_GRAPHIC_QUADRANT_TOP_LEFT 1u
+#define CELL_GRAPHIC_QUADRANT_TOP_RIGHT 2u
+#define CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT 4u
+#define CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT 8u
+
+/// Powerline payload fields. Shapes are defined facing or anchored left and
+/// reflected horizontally when `CELL_GRAPHIC_POWERLINE_MIRROR` is set.
+#define CELL_GRAPHIC_POWERLINE_SHAPE_MASK 7u
+#define CELL_GRAPHIC_POWERLINE_WEDGE 0u
+#define CELL_GRAPHIC_POWERLINE_CHEVRON 1u
+#define CELL_GRAPHIC_POWERLINE_ROUNDED_FILLED 2u
+#define CELL_GRAPHIC_POWERLINE_ROUNDED_OUTLINE 3u
+#define CELL_GRAPHIC_POWERLINE_CORNER_TOP 4u
+#define CELL_GRAPHIC_POWERLINE_CORNER_BOTTOM 5u
+#define CELL_GRAPHIC_POWERLINE_TRAPEZOID 6u
+#define CELL_GRAPHIC_POWERLINE_TRIANGLES 7u
+#define CELL_GRAPHIC_POWERLINE_MIRROR (1u << 3)
+
 /// One procedurally-drawn cell graphic (block, shade, diagonal, or separator)
 /// that the fragment shader renders without a glyph texture.
 typedef struct {
@@ -132,8 +165,14 @@ typedef struct {
     uint32_t cell_width;
     uint32_t color;
     uint32_t background_color;
+    uint32_t cursor_color;
+    uint32_t cursor_background_color;
     uint32_t kind;
+    uint32_t flags;
 } cell_graphic_data;
+
+/// `cell_graphic_data.flags`: recolor inside the block cursor rectangle.
+#define CELL_GRAPHIC_FLAG_CURSOR 1u
 
 /// One underline, undercurl, overline, or strikethrough segment. A segment is
 /// one cell wide; adjacent segments join into a continuous line. The color's

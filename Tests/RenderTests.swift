@@ -31,6 +31,10 @@ final class RenderTests: XCTestCase {
         func alpha(_ x: Int, _ y: Int) -> UInt8 {
             pixels[(y * width + x) * 4 + 3]
         }
+
+        func red(_ x: Int, _ y: Int) -> UInt8 {
+            pixels[(y * width + x) * 4 + 2]
+        }
     }
 
     private func renderCellGraphics(
@@ -51,7 +55,8 @@ final class RenderTests: XCTestCase {
             cell_pixel_size: SIMD2<Float>(Float(cellWidth), Float(cellHeight)),
             box_line_width: lineWidth,
             baseline: .zero, cursor_position: .zero, cursor_color: 0,
-            cursor_line_width: 0, cursor_cell_width: 1,
+            cursor_line_width: 0, cursor_height: UInt32(cellHeight),
+            cursor_top: 0, cursor_cell_width: 1,
             grid_width: UInt32(columnCount), cursor_xray: 0)
         let uniformBuffer = try XCTUnwrap(withUnsafeBytes(of: &uniforms) {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
@@ -60,13 +65,16 @@ final class RenderTests: XCTestCase {
         var graphics: [cell_graphic_data] = []
         for (row, graphemes) in rows.enumerated() {
             for (column, grapheme) in graphemes.enumerated() {
-                guard let kind = CellGraphicKind(grapheme: grapheme) else {
+                guard let kind = CellGraphicKind(
+                    grapheme: grapheme, nativePowerlineSymbols: true
+                ) else {
                     continue
                 }
                 graphics.append(cell_graphic_data(
                     grid_position: SIMD2<Int16>(Int16(column), Int16(row)),
                     cell_width: 1, color: UInt32.max, background_color: 0,
-                    kind: kind.rawValue))
+                    cursor_color: UInt32.max, cursor_background_color: 0,
+                    kind: kind.rawValue, flags: 0))
             }
         }
         let graphicBuffer = try XCTUnwrap(graphics.withUnsafeBytes {
@@ -90,6 +98,7 @@ final class RenderTests: XCTestCase {
             descriptor: pass))
         encoder.setRenderPipelineState(context.cellGraphicPipeline)
         encoder.setVertexBuffer(uniformBuffer, offset: 0, index: 0)
+        encoder.setFragmentBuffer(uniformBuffer, offset: 0, index: 0)
         encoder.setVertexBuffer(graphicBuffer, offset: 0, index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0,
                                vertexCount: 4,
@@ -216,6 +225,233 @@ final class RenderTests: XCTestCase {
                 }
             }
             XCTAssertTrue(hasInk, graphemes[index])
+        }
+    }
+
+    func testCellGraphicShaderRendersCompleteBlockElementsRange() throws {
+        let graphemes = (0x2580...0x259F).map {
+            String(UnicodeScalar($0)!)
+        }
+        let rows = stride(from: 0, to: graphemes.count, by: 16).map {
+            Array(graphemes[$0..<($0 + 16)])
+        }
+        let cellWidth = 13
+        let cellHeight = 19
+        let image = try renderCellGraphics(
+            rows, cellWidth: cellWidth, cellHeight: cellHeight)
+
+        for index in graphemes.indices {
+            let column = index % 16
+            let row = index / 16
+            var hasInk = false
+            for y in (row * cellHeight)..<((row + 1) * cellHeight) {
+                for x in (column * cellWidth)..<((column + 1) * cellWidth) {
+                    hasInk = hasInk || image.alpha(x, y) > 0
+                }
+            }
+            XCTAssertTrue(hasInk, graphemes[index])
+        }
+    }
+
+    func testCellGraphicShaderRendersCompletePowerlineSet() throws {
+        let graphemes = (Array(0xE0B0...0xE0BF)
+                         + [0xE0D2, 0xE0D4, 0xE0D6, 0xE0D7]).map {
+            String(UnicodeScalar($0)!)
+        }
+        let rows = [Array(graphemes[0..<10]),
+                    Array(graphemes[10..<20])]
+        let width = 13
+        let height = 27
+        let image = try renderCellGraphics(
+            rows, cellWidth: width, cellHeight: height)
+
+        for index in graphemes.indices {
+            let column = index % 10
+            let row = index / 10
+            var coverage = 0
+            for y in (row * height)..<((row + 1) * height) {
+                for x in (column * width)..<((column + 1) * width) {
+                    coverage += Int(image.alpha(x, y))
+                }
+            }
+            XCTAssertGreaterThan(coverage, 0, graphemes[index])
+        }
+    }
+
+    func testPowerlineMirrorPairsHaveMatchingCoverage() throws {
+        let pairs = [("", ""), ("", ""),
+                     ("", ""), ("", ""),
+                     ("", ""), ("", ""),
+                     ("", ""), ("", ""),
+                     ("", ""), ("", "")]
+        let width = 13
+        let height = 27
+
+        for (left, right) in pairs {
+            let leftImage = try renderCellGraphics(
+                [[left]], cellWidth: width, cellHeight: height)
+            let rightImage = try renderCellGraphics(
+                [[right]], cellWidth: width, cellHeight: height)
+            for y in 0..<height {
+                for x in 0..<width {
+                    XCTAssertEqual(leftImage.alpha(x, y),
+                                   rightImage.alpha(width - x - 1, y),
+                                   "\(left) / \(right) at \(x),\(y)")
+                }
+            }
+        }
+    }
+
+    func testPowerlineShapesFillSpacedCellHeight() throws {
+        let graphemes = ["", "", "", "", ""]
+        let width = 13
+        let height = 31
+        let image = try renderCellGraphics(
+            [graphemes], cellWidth: width, cellHeight: height)
+
+        for (column, grapheme) in graphemes.prefix(3).enumerated() {
+            for y in 0..<height {
+                let rowCoverage = (0..<width).map {
+                    image.alpha(column * width + $0, y)
+                }.max() ?? 0
+                XCTAssertGreaterThan(rowCoverage, 0, "\(grapheme) row \(y)")
+            }
+        }
+        for column in 3..<graphemes.count {
+            let top = (0..<width).map {
+                image.alpha(column * width + $0, 0)
+            }.max() ?? 0
+            let bottom = (0..<width).map {
+                image.alpha(column * width + $0, height - 1)
+            }.max() ?? 0
+            XCTAssertGreaterThan(top, 0, graphemes[column])
+            XCTAssertGreaterThan(bottom, 0, graphemes[column])
+        }
+    }
+
+    func testPowerlineRoundedOutlineAndTrapezoidGap() throws {
+        let width = 13
+        let height = 27
+        let image = try renderCellGraphics(
+            [["", ""]], cellWidth: width, cellHeight: height,
+            lineWidth: 2)
+        let middle = height / 2
+
+        XCTAssertEqual(image.alpha(0, middle), 0)
+        XCTAssertGreaterThan(image.alpha(width - 1, middle), 0)
+        XCTAssertGreaterThan(image.alpha(0, 0), 0)
+
+        for x in 0..<width {
+            XCTAssertEqual(image.alpha(width + x, middle), 0)
+        }
+        XCTAssertGreaterThan(image.alpha(width, 0), 0)
+        XCTAssertGreaterThan(image.alpha(width, height - 1), 0)
+    }
+
+    func testBlockElementsUseSharedRoundedBoundaries() throws {
+        let width = 13
+        let height = 19
+        let image = try renderCellGraphics(
+            [["▀", "▄", "▌", "▐"]], cellWidth: width,
+            cellHeight: height)
+        let middleX = Int(floor(Double(width) / 2.0 + 0.5))
+        let middleY = Int(floor(Double(height) / 2.0 + 0.5))
+
+        for y in 0..<height {
+            let upper = image.alpha(0, y) > 0
+            let lower = image.alpha(width, y) > 0
+            XCTAssertEqual(upper, y < middleY)
+            XCTAssertEqual(lower, y >= middleY)
+        }
+        for x in 0..<width {
+            let left = image.alpha(2 * width + x, 0) > 0
+            let right = image.alpha(3 * width + x, 0) > 0
+            XCTAssertEqual(left, x < middleX)
+            XCTAssertEqual(right, x >= middleX)
+        }
+    }
+
+    func testBlockElementEighthsUseFullCellDimensions() throws {
+        let width = 13
+        let height = 27
+        let image = try renderCellGraphics(
+            [["▅", "▋"]], cellWidth: width, cellHeight: height)
+        let top = Int(floor(Double(height) * 3.0 / 8.0 + 0.5))
+        let right = Int(floor(Double(width) * 5.0 / 8.0 + 0.5))
+
+        for y in 0..<height {
+            XCTAssertEqual(image.alpha(0, y) > 0, y >= top)
+        }
+        for y in 0..<height {
+            for x in 0..<width {
+                XCTAssertEqual(image.alpha(width + x, y) > 0, x < right)
+            }
+        }
+    }
+
+    func testBlockElementQuadrantMasks() throws {
+        let graphemes = ["▖", "▗", "▘", "▙", "▚",
+                         "▛", "▜", "▝", "▞", "▟"]
+        let masks: [UInt32] = [
+            CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT,
+            CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT,
+            CELL_GRAPHIC_QUADRANT_TOP_LEFT,
+            CELL_GRAPHIC_QUADRANT_TOP_LEFT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT,
+            CELL_GRAPHIC_QUADRANT_TOP_LEFT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT,
+            CELL_GRAPHIC_QUADRANT_TOP_LEFT
+                | CELL_GRAPHIC_QUADRANT_TOP_RIGHT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT,
+            CELL_GRAPHIC_QUADRANT_TOP_LEFT
+                | CELL_GRAPHIC_QUADRANT_TOP_RIGHT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT,
+            CELL_GRAPHIC_QUADRANT_TOP_RIGHT,
+            CELL_GRAPHIC_QUADRANT_TOP_RIGHT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT,
+            CELL_GRAPHIC_QUADRANT_TOP_RIGHT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_LEFT
+                | CELL_GRAPHIC_QUADRANT_BOTTOM_RIGHT,
+        ]
+        let width = 13
+        let height = 19
+        let middleX = Int(floor(Double(width) / 2.0 + 0.5))
+        let middleY = Int(floor(Double(height) / 2.0 + 0.5))
+        let image = try renderCellGraphics(
+            [graphemes], cellWidth: width, cellHeight: height)
+
+        for (column, mask) in masks.enumerated() {
+            for y in 0..<height {
+                for x in 0..<width {
+                    let quadrant = (y < middleY ? 0 : 2)
+                        + (x < middleX ? 0 : 1)
+                    let expected = mask & (1 << UInt32(quadrant)) != 0
+                    XCTAssertEqual(
+                        image.alpha(column * width + x, y) > 0,
+                        expected, graphemes[column])
+                }
+            }
+        }
+    }
+
+    func testBlockElementShadesFillSpacedCell() throws {
+        let width = 13
+        let height = 27
+        let image = try renderCellGraphics(
+            [["░", "▒", "▓"]], cellWidth: width, cellHeight: height)
+        let shades = (0..<3).map { image.red($0 * width, 0) }
+
+        XCTAssertLessThan(shades[0], shades[1])
+        XCTAssertLessThan(shades[1], shades[2])
+
+        for column in 0..<3 {
+            for y in 0..<height {
+                for x in 0..<width {
+                    XCTAssertEqual(image.red(column * width + x, y),
+                                   shades[column])
+                }
+            }
         }
     }
 
@@ -383,11 +619,16 @@ final class RenderTests: XCTestCase {
 
         view.setFont(family)
         let naturalHeight = view.convertToBacking(view.cellSize).height
+        let naturalBaseline = view.fontBaseline
+        let naturalCursorHeight = view.cursorHeight
         view.setFont(family, lineSpace: 4)
         XCTAssertEqual(view.convertToBacking(view.cellSize).height,
                        naturalHeight + 4)
+        XCTAssertEqual(view.fontBaseline, naturalBaseline + 2)
+        XCTAssertEqual(view.cursorHeight, naturalCursorHeight)
         view.setFont(family, lineSpace: -10_000)
         XCTAssertEqual(view.convertToBacking(view.cellSize).height, 2)
+        XCTAssertEqual(view.cursorHeight, 2)
     }
 
     func testGlyphManagerRasterizesAndCaches() throws {
@@ -449,7 +690,8 @@ final class RenderTests: XCTestCase {
             cell_pixel_size: SIMD2<Float>(8, 8), box_line_width: 2,
             baseline: .zero,
             cursor_position: .zero, cursor_color: 0,
-            cursor_line_width: 0, cursor_cell_width: 1, grid_width: 4,
+            cursor_line_width: 0, cursor_height: 8, cursor_top: 0,
+            cursor_cell_width: 1, grid_width: 4,
             cursor_xray: 0)
         let uniformBuffer = try XCTUnwrap(withUnsafeBytes(of: &uniforms) {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
@@ -962,7 +1204,8 @@ final class RenderTests: XCTestCase {
             cell_pixel_size: SIMD2<Float>(8, 8), box_line_width: 2,
             baseline: .zero,
             cursor_position: SIMD2<Int16>(1, 0), cursor_color: 0xFF00_0000,
-            cursor_line_width: 0, cursor_cell_width: 1, grid_width: 4,
+            cursor_line_width: 0, cursor_height: 8, cursor_top: 0,
+            cursor_cell_width: 1, grid_width: 4,
             cursor_xray: 1)
         let uniformBuffer = try XCTUnwrap(withUnsafeBytes(of: &uniforms) {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
@@ -1212,7 +1455,8 @@ final class RenderTests: XCTestCase {
             cell_pixel_size: SIMD2<Float>(16, 16), box_line_width: 2,
             baseline: SIMD2<Float>(0, 8),
             cursor_position: .zero, cursor_color: 0,
-            cursor_line_width: 0, cursor_cell_width: 1, grid_width: 2,
+            cursor_line_width: 0, cursor_height: 16, cursor_top: 0,
+            cursor_cell_width: 1, grid_width: 2,
             cursor_xray: 0)
         let uniformBuffer = try XCTUnwrap(withUnsafeBytes(of: &uniforms) {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
@@ -1291,7 +1535,8 @@ final class RenderTests: XCTestCase {
             cell_pixel_size: SIMD2<Float>(8, 16),
             box_line_width: 2,
             baseline: .zero, cursor_position: .zero, cursor_color: 0,
-            cursor_line_width: 0, cursor_cell_width: 1, grid_width: 4,
+            cursor_line_width: 0, cursor_height: 8, cursor_top: 0,
+            cursor_cell_width: 1, grid_width: 4,
             cursor_xray: 0)
         let uniformBuffer = try XCTUnwrap(withUnsafeBytes(of: &uniforms) {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)
